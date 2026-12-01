@@ -628,22 +628,26 @@ defmodule AshAge.DataLayer do
   # the blank-tenant error. It is the only callback that skips with_rls.
   defp run_bulk_create(_resource, [], _opts), do: :ok
 
-  # Non-empty batch: identical with_rls wrap shape as the other four callbacks.
   defp run_bulk_create(resource, [{first, _} | _] = entries, opts) do
     execution = Info.changeset_execution(resource, first)
 
+    with :ok <- validate_bulk_create_execution(resource, entries, execution),
+         {:ok, tenant_value} <- Multitenancy.rls_value(resource, first.to_tenant) do
+      with_rls(resource, tenant_value, execution, fn ->
+        bulk_create_body(resource, entries, opts, execution)
+      end)
+      |> unwrap_rls(resource)
+    end
+  end
+
+  defp validate_bulk_create_execution(resource, entries, execution) do
     same_execution? =
-      Enum.all?(entries, fn {cs, _} ->
-        Info.changeset_execution(resource, cs) == execution
+      Enum.all?(entries, fn {changeset, _props} ->
+        Info.changeset_execution(resource, changeset) == execution
       end)
 
     if same_execution? do
-      with {:ok, tenant_value} <- Multitenancy.rls_value(resource, first.to_tenant) do
-        with_rls(resource, tenant_value, execution, fn ->
-          bulk_create_body(resource, entries, opts, execution)
-        end)
-        |> unwrap_rls(resource)
-      end
+      :ok
     else
       {:error,
        CreateFailed.exception(

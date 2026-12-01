@@ -156,8 +156,7 @@ defmodule AshAge.ManualRelationships.Traverse do
   end
 
   defp resolve_scope(source, destination, context) do
-    source_options = Map.get(context, :source_context)
-    source_repo = Info.execution(source, source_options).repo
+    source_repo = Info.execution(source, Map.get(context, :source_context)).repo
     destination_repo = Info.execution(destination, destination_context(context)).repo
 
     with true <- source_repo == destination_repo,
@@ -376,11 +375,19 @@ defmodule AshAge.ManualRelationships.Traverse do
   end
 
   defp destination_context(context) do
+    source = context.relationship.source
+    destination = context.relationship.destination
     source_context = Map.get(context, :source_context) || %{}
     destination_context = Map.get(Map.get(context, :query) || %{}, :context, %{})
-    options =
-      Map.merge(source_context[:data_layer] || %{}, destination_context[:data_layer] || %{})
 
+    source_options =
+      if Info.repo(source) == Info.repo(destination) do
+        Info.execution(source, source_context)
+      else
+        source_context[:data_layer] || %{}
+      end
+
+    options = Map.merge(source_options, destination_context[:data_layer] || %{})
     Map.put(destination_context, :data_layer, options)
   end
 
