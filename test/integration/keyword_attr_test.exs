@@ -122,6 +122,7 @@ defmodule AshAge.Integration.KeywordAttrTest do
 
       assert updated.title == "uno"
       assert updated.key == 1
+
       assert [%{key: 1}, %{key: 2}, %{key: 3}] =
                Item |> Ash.Query.sort(key: :asc) |> Ash.read!()
     end)

@@ -21,6 +21,7 @@ defmodule AshAge.Changes.DestroyEdge do
   use Ash.Resource.Change
 
   alias Ash.Error.Changes.StaleRecord
+  alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.Changes.EdgeCypher
   alias AshAge.DataLayer
   alias AshAge.Migration
@@ -36,7 +37,7 @@ defmodule AshAge.Changes.DestroyEdge do
   @doc false
   def run(changeset, record, opts) do
     resource = changeset.resource
-    start = %{resource: resource, multitenancy: Ash.Resource.Info.multitenancy_strategy(resource)}
+    start = %{resource: resource, multitenancy: ResourceInfo.multitenancy_strategy(resource)}
 
     Telemetry.span(:destroy_edge, start, fn ->
       edge = EdgeCypher.fetch_edge!(resource, Keyword.fetch!(opts, :edge))
