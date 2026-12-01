@@ -2,6 +2,9 @@ defmodule AshAge.Integration.AtomicValidationTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
+  alias Ash.Query.Ref
+  alias Ash.Resource.Info, as: ResourceInfo
+
   defmodule ValidatedCounter do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -60,12 +63,12 @@ defmodule AshAge.Integration.AtomicValidationTest do
   test "a potentially nil expression cannot overwrite a required property" do
     with_graph(:itest_closeout_b1_e2e, fn ->
       counter = Ash.create!(ValidatedCounter, %{count: 5})
-      optional_count = Ash.Resource.Info.attribute(ValidatedCounter, :optional_count)
+      optional_count = ResourceInfo.attribute(ValidatedCounter, :optional_count)
 
       assert {:error, %Ash.Error.Invalid{}} =
                counter
                |> Ash.Changeset.for_update(:copy_count)
-               |> Ash.Changeset.atomic_update(:count, %Ash.Query.Ref{attribute: optional_count})
+               |> Ash.Changeset.atomic_update(:count, %Ref{attribute: optional_count})
                |> Ash.update()
 
       assert Ash.get!(ValidatedCounter, counter.id).count == 5

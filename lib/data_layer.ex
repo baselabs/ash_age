@@ -786,22 +786,23 @@ defmodule AshAge.DataLayer do
     result =
       Enum.reduce_while(changeset.atomics, {:ok, [], initial}, fn {attr, value},
                                                                   {:ok, clauses, acc} ->
-        with {:ok, frag, expr_params} <-
-               Expr.translate(value, %{taken: acc.taken, count: acc.count}) do
-          attr_str = attr |> to_string() |> tap(&AshAge.Migration.validate_identifier!/1)
-          clause = "n.`#{attr_str}` = #{frag}"
-          new_taken = Enum.reduce(Map.keys(expr_params), acc.taken, &MapSet.put(&2, &1))
+        case Expr.translate(value, %{taken: acc.taken, count: acc.count}) do
+          {:ok, frag, expr_params} ->
+            attr_str = attr |> to_string() |> tap(&AshAge.Migration.validate_identifier!/1)
+            clause = "n.`#{attr_str}` = #{frag}"
+            new_taken = Enum.reduce(Map.keys(expr_params), acc.taken, &MapSet.put(&2, &1))
 
-          {:cont,
-           {:ok, clauses ++ [clause],
-            %{
-              acc
-              | taken: new_taken,
-                count: acc.count + map_size(expr_params),
-                params: Map.merge(acc.params, expr_params)
-            }}}
-        else
-          {:error, _} = err -> {:halt, err}
+            {:cont,
+             {:ok, clauses ++ [clause],
+              %{
+                acc
+                | taken: new_taken,
+                  count: acc.count + map_size(expr_params),
+                  params: Map.merge(acc.params, expr_params)
+              }}}
+
+          {:error, _} = err ->
+            {:halt, err}
         end
       end)
 
@@ -2265,14 +2266,12 @@ defmodule AshAge.DataLayer do
         {:error, :rls_tenant_required}
 
       guc ->
-        rls_transaction(repo, guc, tenant, fn ->
-          case fun.() do
-            {:error, error} -> repo.rollback(error)
-            result -> result
-          end
-        end)
+        rls_transaction(repo, guc, tenant, fn -> rollback_on_error(repo, fun.()) end)
     end
   end
+
+  defp rollback_on_error(repo, {:error, error}), do: repo.rollback(error)
+  defp rollback_on_error(_repo, result), do: result
 
   @doc false
   def rls_transaction(repo, guc, tenant, fun) do

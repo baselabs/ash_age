@@ -6,6 +6,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
 
   alias Ash.Query.Operator.Basic.{Minus, Plus, Times}
   alias Ash.Query.Ref
+  alias Ash.Resource.Info, as: ResourceInfo
 
   defmodule Counter do
     use Ash.Resource,
@@ -58,7 +59,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     end
   end
 
-  defp ref(resource), do: %Ref{attribute: Ash.Resource.Info.attribute(resource, :count)}
+  defp ref(resource), do: %Ref{attribute: ResourceInfo.attribute(resource, :count)}
   defp plus(n, resource \\ Counter), do: %Plus{left: ref(resource), right: n}
   defp minus(n), do: %Minus{left: ref(Counter), right: n}
   defp times(n), do: %Times{left: ref(Counter), right: n}

@@ -4,6 +4,7 @@ defmodule AshAge.Integration.PolicyAtomicUpdateTest do
 
   alias Ash.Query.Operator.Basic.Plus
   alias Ash.Query.Ref
+  alias Ash.Resource.Info, as: ResourceInfo
 
   defmodule PolicyWidget do
     use Ash.Resource,
@@ -41,7 +42,7 @@ defmodule AshAge.Integration.PolicyAtomicUpdateTest do
   end
 
   defp count_plus(n) do
-    attribute = Ash.Resource.Info.attribute(PolicyWidget, :count)
+    attribute = ResourceInfo.attribute(PolicyWidget, :count)
     %Plus{left: %Ref{attribute: attribute}, right: n}
   end
 

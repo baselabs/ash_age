@@ -24,8 +24,8 @@ defmodule AshAge.ManualRelationships.Traverse do
   """
   @behaviour Ash.Resource.ManualRelationship
 
-  alias Ash.Resource.ManualRelationship.Context
   alias Ash.Error.Invalid.TenantRequired
+  alias Ash.Resource.ManualRelationship.Context
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Errors.QueryFailed
