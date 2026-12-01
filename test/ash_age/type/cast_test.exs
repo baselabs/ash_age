@@ -4,6 +4,8 @@
 defmodule AshAge.Type.CastTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Invalid.InvalidStoredData
   alias AshAge.Type.{Cast, Vertex}
 
   defp vertex(props, id \\ nil), do: %Vertex{id: id, label: "L", properties: props}
@@ -30,13 +32,18 @@ defmodule AshAge.Type.CastTest do
   end
 
   test "conversion errors omit property values" do
-    assert_raise ArgumentError, "could not dump graph property to its Ash storage type", fn ->
-      Cast.serialize_value("invalid integer", :integer)
-    end
+    dump_error =
+      assert_raise InvalidAttribute, ~r/could not dump graph property/, fn ->
+        Cast.serialize_value("invalid integer", :integer)
+      end
 
-    assert_raise ArgumentError, "could not load graph property from its Ash storage type", fn ->
-      Cast.coerce_value("unrecognized phase", Phase)
-    end
+    load_error =
+      assert_raise InvalidStoredData, ~r/Invalid stored data for graph property/, fn ->
+        Cast.coerce_value("unrecognized phase", Phase)
+      end
+
+    refute Exception.message(dump_error) =~ "invalid integer"
+    refute Exception.message(load_error) =~ "unrecognized phase"
   end
 
   describe "vertex_to_resource_attrs/3" do

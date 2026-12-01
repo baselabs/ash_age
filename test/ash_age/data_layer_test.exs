@@ -4,7 +4,7 @@
 defmodule AshAge.DataLayerTest do
   use ExUnit.Case, async: true
 
-  alias Ash.Error.Changes.StaleRecord
+  alias Ash.Error.Changes.{InvalidChanges, StaleRecord}
   alias Ash.Error.Invalid.TenantRequired
   alias Ash.Error.Query.InvalidFilterValue
   alias Ash.Error.Unknown.UnknownError
@@ -166,7 +166,7 @@ defmodule AshAge.DataLayerTest do
     end
 
     test "raises when the resource declares no primary key (empty match is not valid Cypher)" do
-      assert_raise ArgumentError, ~r/requires a primary key/, fn ->
+      assert_raise InvalidChanges, ~r/requires a primary key/, fn ->
         DataLayer.pk_match_clause([], %{})
       end
     end

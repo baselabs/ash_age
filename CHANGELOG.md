@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Use Ash errors for invalid pagination, record matching, and stored property conversion.
+- Report invalid identity declarations as Spark DSL errors and reject unknown index options.
+
 - Point graph, label, stored-property, tenant, and sensitivity diagnostics at their declarations.
 - Describe request-key admission and response replay in the graph write and webhook guides.
 

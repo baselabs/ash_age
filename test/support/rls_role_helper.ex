@@ -10,6 +10,8 @@ defmodule AshAge.RlsRoleHelper do
   alias AshAge.DataCase
   alias AshAge.Migration
 
+  @role_options [access: [type: {:in, [:read_write, :read_only]}, default: :read_write]]
+
   @doc """
   Drops (via `reset_role/1`) then creates a throwaway `NOLOGIN` non-superuser role
   and grants it the privileges an application connection needs on `ag_catalog` and
@@ -24,7 +26,7 @@ defmodule AshAge.RlsRoleHelper do
   def create_role(role, graph, opts \\ []) do
     role = Migration.validate_identifier!(role)
     graph = Migration.validate_identifier!(graph)
-    access = Keyword.get(opts, :access, :read_write)
+    access = Spark.Options.validate!(opts, @role_options)[:access]
     table_privs = table_privileges(access)
 
     reset_role(role)

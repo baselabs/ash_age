@@ -144,7 +144,8 @@ defmodule AshAge.DataLayer.Verifiers.ValidateSensitive do
        location: Entity.anno(argument),
        message:
          "edge property #{inspect(argument.name)} names a sensitive attribute, so every " <>
-           "same-named action argument must be a binary-storage-typed declared action argument. " <>
+           "same-named action argument must be a binary-storage-typed declared " <>
+           "action argument. " <>
            "Offending argument on action #{inspect(action.name)} would store it as plaintext. " <>
            "Retype it :binary or rename it."
      )}

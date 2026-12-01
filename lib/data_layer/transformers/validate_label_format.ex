@@ -31,7 +31,8 @@ defmodule AshAge.DataLayer.Transformers.ValidateLabelFormat do
          location: Extension.get_opt_anno(dsl_state, [:age], :label),
          message:
            "Invalid label #{inspect(label)}. " <>
-             "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
+             "Must start with a letter or underscore and contain only " <>
+             "alphanumeric characters and underscores."
        )}
     end
   end

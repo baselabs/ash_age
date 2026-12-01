@@ -4,6 +4,7 @@
 defmodule AshAge.QueryTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Query.{InvalidLimit, InvalidOffset}
   alias AshAge.Query
 
   defp query(fields \\ []) do
@@ -79,19 +80,19 @@ defmodule AshAge.QueryTest do
     end
 
     test "rejects a non-integer limit" do
-      assert_raise ArgumentError, ~r/limit/, fn ->
+      assert_raise InvalidLimit, ":redacted is not a valid limit", fn ->
         Query.to_cypher(query(limit: "10; MATCH (x) DETACH DELETE x"))
       end
     end
 
     test "rejects a non-integer offset" do
-      assert_raise ArgumentError, ~r/offset/, fn ->
+      assert_raise InvalidOffset, ":redacted is not a valid offset", fn ->
         Query.to_cypher(query(offset: "5 OR 1=1"))
       end
     end
 
     test "rejects a negative limit" do
-      assert_raise ArgumentError, ~r/limit/, fn ->
+      assert_raise InvalidLimit, ":redacted is not a valid limit", fn ->
         Query.to_cypher(query(limit: -1))
       end
     end

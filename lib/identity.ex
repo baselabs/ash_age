@@ -9,6 +9,12 @@ defmodule AshAge.Identity do
   alias AshAge.DataLayer.Info
   alias AshAge.Migration
   alias AshAge.Query.Filter
+  alias Spark.Dsl.Entity
+  alias Spark.Dsl.Extension
+  alias Spark.Error.DslError
+  alias Spark.Options
+
+  @index_options Options.new!(if_not_exists: [type: :boolean, default: false])
 
   def keys(resource, nil), do: ResourceInfo.primary_key(resource)
 
@@ -78,24 +84,29 @@ defmodule AshAge.Identity do
   end
 
   def indexes(resource, graph, opts \\ []) do
+    options = Options.validate!(opts, @index_options)
     graph = Migration.validate_identifier!(graph)
     label = resource |> Info.label() |> Migration.validate_identifier!()
     properties = Info.attribute_map(resource)
 
     [nil | ResourceInfo.identities(resource)]
     |> Enum.reject(&(is_nil(&1) and keys(resource, nil) == []))
-    |> Enum.map(&index(resource, graph, label, properties, &1, opts))
+    |> Enum.map(&index(resource, graph, label, properties, &1, options[:if_not_exists]))
   end
 
-  defp index(resource, graph, label, properties, identity, opts) do
+  defp index(resource, graph, label, properties, identity, if_not_exists?) do
     name = index_name(resource, identity)
     keys = keys(resource, identity)
-    if keys == [], do: raise(ArgumentError, "an AGE identity must declare at least one key")
+    validate_keys!(resource, identity, keys, properties)
 
-    columns = Enum.map_join(keys, ", ", &index_key(properties, &1))
+    columns =
+      Enum.map_join(keys, ", ", fn key ->
+        "(" <> Filter.index_property(Map.fetch!(properties, key)) <> ")"
+      end)
+
     where = index_predicate(resource, identity, properties)
     nulls = if identity && !identity.nils_distinct?, do: " NULLS NOT DISTINCT", else: ""
-    exists = if opts[:if_not_exists], do: " IF NOT EXISTS", else: ""
+    exists = if if_not_exists?, do: " IF NOT EXISTS", else: ""
 
     %{
       create: """
@@ -113,11 +124,40 @@ defmodule AshAge.Identity do
     }
   end
 
-  defp index_key(properties, key) do
-    case Map.fetch(properties, key) do
-      {:ok, property} -> "(" <> Filter.index_property(property) <> ")"
-      :error -> raise ArgumentError, "AGE identity key #{inspect(key)} must be a stored attribute"
+  defp validate_keys!(resource, identity, [], _properties) do
+    raise identity_error(resource, identity, "an AGE identity must declare at least one key")
+  end
+
+  defp validate_keys!(resource, identity, keys, properties) do
+    case Enum.reject(keys, &Map.has_key?(properties, &1)) do
+      [] ->
+        :ok
+
+      unstored ->
+        raise identity_error(
+                resource,
+                identity,
+                "AGE identity keys #{inspect(unstored)} must be stored attributes"
+              )
     end
+  end
+
+  defp identity_error(resource, nil, message) do
+    DslError.exception(
+      module: resource,
+      path: [:age, :skip],
+      location: Extension.get_opt_anno(resource, [:age], :skip),
+      message: message
+    )
+  end
+
+  defp identity_error(resource, identity, message) do
+    DslError.exception(
+      module: resource,
+      path: [:identities, identity.name],
+      location: Entity.anno(identity),
+      message: message
+    )
   end
 
   defp index_predicate(_resource, nil, _properties), do: ""
@@ -128,8 +168,12 @@ defmodule AshAge.Identity do
       if sql == "", do: "", else: " WHERE (#{sql})"
     else
       {:error, _} ->
-        raise ArgumentError,
-              "identity #{inspect(identity.name)} on #{inspect(resource)} requires a supported AGE filter on stored attributes"
+        raise identity_error(
+                resource,
+                identity,
+                "identity #{inspect(identity.name)} requires a supported AGE filter " <>
+                  "on stored attributes"
+              )
     end
   end
 end

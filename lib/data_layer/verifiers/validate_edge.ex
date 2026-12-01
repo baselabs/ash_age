@@ -63,7 +63,7 @@ defmodule AshAge.DataLayer.Verifiers.ValidateEdge do
       edge.destination != relationship.destination ->
         "edge destination must match the destination of relationship #{inspect(edge.name)}"
 
-      edge.destination != module and not EdgeCypher.shared_storage?(dsl, edge.destination) ->
+      edge.destination != module and not shared_storage?(dsl, edge.destination) ->
         "edge endpoints must share one AGE repo and graph scope"
 
       not match?([_], ResourceInfo.primary_key(destination)) ->
@@ -72,6 +72,10 @@ defmodule AshAge.DataLayer.Verifiers.ValidateEdge do
       true ->
         nil
     end
+  end
+
+  defp shared_storage?(dsl, destination) do
+    ResourceInfo.resource?(destination) and EdgeCypher.shared_storage?(dsl, destination)
   end
 
   defp verify_action(dsl, module, action, edges) do

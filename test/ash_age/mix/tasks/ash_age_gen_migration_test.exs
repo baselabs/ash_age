@@ -9,6 +9,8 @@ defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.Identity
   alias Mix.Tasks.AshAge.Gen.Migration
+  alias Spark.Error.DslError
+  alias Spark.Options.ValidationError
 
   defmodule Account do
     use Ash.Resource,
@@ -55,6 +57,53 @@ defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
     refute global =~ "NULLS NOT DISTINCT"
     assert Enum.any?(statements, &String.contains?(&1, Identity.index_name(Account, nil)))
     assert Enum.count(statements, &String.starts_with?(&1, "DROP INDEX")) == 3
+  end
+
+  defmodule UnstoredIdentity do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:unstored_identity)
+      repo(AshAge.TestRepo)
+      skip([:email])
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:email, :string, public?: true)
+    end
+
+    identities do
+      identity(:email, [:email])
+    end
+  end
+
+  test "reports an identity with an unstored key at the identity declaration" do
+    error =
+      assert_raise DslError, ~r/must be stored attributes/, fn ->
+        Identity.indexes(UnstoredIdentity, :unstored_identity)
+      end
+
+    assert error.path == [:identities, :email]
+    assert :erl_anno.line(error.location) > 0
+  end
+
+  test "identity index creation validates option keys and types" do
+    assert_raise ValidationError, ~r/if_not_exist/, fn ->
+      Identity.indexes(Account, :accounts, if_not_exist: true)
+    end
+
+    assert_raise ValidationError, ~r/expected boolean/, fn ->
+      Identity.indexes(Account, :accounts, if_not_exists: "true")
+    end
+
+    assert Enum.all?(
+             Identity.indexes(Account, :accounts, if_not_exists: true),
+             &(&1.create =~ "CREATE UNIQUE INDEX IF NOT EXISTS")
+           )
   end
 
   defp identity_statement(statements, name) do

@@ -6,6 +6,8 @@ defmodule AshAge.Type.Cast do
   Cast functions for mapping AGE vertex data to Ash resource attributes.
   """
 
+  alias Ash.Error.Changes.InvalidAttribute
+  alias Ash.Error.Invalid.InvalidStoredData
   alias Ash.Range
   alias Ash.Vector
   alias AshAge.Type.Vertex
@@ -68,12 +70,10 @@ defmodule AshAge.Type.Cast do
   end
 
   defp dump(type, value, constraints, storage) do
-    case Ash.Type.dump_to_native(type, value, constraints) do
-      {:ok, native} -> to_wire(native, storage, constraints)
-      _ -> raise ArgumentError
-    end
+    {:ok, native} = Ash.Type.dump_to_native(type, value, constraints)
+    to_wire(native, storage, constraints)
   rescue
-    _ -> raise ArgumentError, "could not dump graph property to its Ash storage type"
+    _ -> raise InvalidAttribute, message: "could not dump graph property to its Ash storage type"
   end
 
   defp to_wire(nil, _storage, _constraints), do: nil
@@ -145,13 +145,10 @@ defmodule AshAge.Type.Cast do
 
   defp load(type, value, constraints, storage) do
     native = from_wire(value, storage, constraints)
-
-    case Ash.Type.cast_stored(type, native, constraints) do
-      {:ok, casted} -> casted
-      _ -> raise ArgumentError
-    end
+    {:ok, casted} = Ash.Type.cast_stored(type, native, constraints)
+    casted
   rescue
-    _ -> raise ArgumentError, "could not load graph property from its Ash storage type"
+    _ -> raise InvalidStoredData, field: "graph property"
   end
 
   defp from_wire(nil, _storage, _constraints), do: nil

@@ -18,6 +18,7 @@ defmodule AshAge.DataCase do
 
   alias AshAge.Cypher.Parameterized
   alias AshAge.Migration
+  alias AshAge.Migration.ProvisionOptions
   alias Ecto.Adapters.SQL
 
   using do
@@ -81,10 +82,11 @@ defmodule AshAge.DataCase do
   production, so this reusable helper never models an unchecked-interpolation pattern.
   """
   def with_graph(graph, fun, opts \\ []) when is_function(fun, 0) do
+    options = ProvisionOptions.validate!(opts)
     graph = Migration.validate_identifier!(graph)
-    vlabels = opts |> Keyword.get(:vlabels, []) |> Enum.map(&Migration.validate_identifier!/1)
-    elabels = opts |> Keyword.get(:elabels, []) |> Enum.map(&Migration.validate_identifier!/1)
-    resources = Keyword.get(opts, :resources, [])
+    vlabels = Enum.map(options.vlabels, &Migration.validate_identifier!/1)
+    elabels = Enum.map(options.elabels, &Migration.validate_identifier!/1)
+    resources = options.resources
 
     SQL.Sandbox.unboxed_run(AshAge.TestRepo, fn ->
       exec(~s|SELECT ag_catalog.create_graph('#{graph}')|)

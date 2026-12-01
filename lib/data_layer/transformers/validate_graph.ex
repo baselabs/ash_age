@@ -28,7 +28,8 @@ defmodule AshAge.DataLayer.Transformers.ValidateGraph do
          location: Extension.get_opt_anno(dsl_state, [:age], :graph),
          message:
            "Invalid graph name #{inspect(graph)}. " <>
-             "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
+             "Must start with a letter or underscore and contain only " <>
+             "alphanumeric characters and underscores."
        )}
     end
   end

@@ -96,8 +96,7 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
   end
 
   test "rejects a sensitive attribute stored as an array of binaries" do
-    # binary_storage?({:array, :binary}) is deliberately false (elements are
-    # never tagged; JSON cannot hold raw bytes in lists) and must reject a sensitive array-of-binary rather than let it store untagged.
+    # Arrays of binary values do not use the scalar binary storage encoding.
     error =
       assert_dsl_error %Spark.Error.DslError{} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.ArrayBin do

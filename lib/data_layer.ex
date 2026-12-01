@@ -2012,8 +2012,8 @@ defmodule AshAge.DataLayer do
   # `$match_<key>`). `reserved` is a map whose keys are param names already taken
   # (e.g. changed attributes in an update SET) so a match param can never collide.
   def pk_match_clause([], _reserved) do
-    raise ArgumentError,
-          "AshAge requires a primary key to match on for update/destroy, but the resource declares none"
+    raise InvalidChanges,
+      message: "matching a record for update or destroy requires a primary key"
   end
 
   def pk_match_clause(pk_pairs, reserved) do

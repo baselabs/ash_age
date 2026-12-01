@@ -6,6 +6,7 @@ defmodule AshAge.Query do
   Query structure for AGE graph queries.
   """
 
+  alias Ash.Error.Query.{InvalidLimit, InvalidOffset}
   alias AshAge.DataLayer.Info
 
   defstruct [
@@ -270,14 +271,10 @@ defmodule AshAge.Query do
   defp build_skip(nil), do: []
   defp build_skip(offset) when is_integer(offset) and offset >= 0, do: ["SKIP #{offset}"]
 
-  defp build_skip(offset) do
-    raise ArgumentError, "invalid offset: #{inspect(offset)} (expected a non-negative integer)"
-  end
+  defp build_skip(_offset), do: raise(InvalidOffset, offset: :redacted)
 
   defp build_limit(nil), do: []
   defp build_limit(limit) when is_integer(limit) and limit >= 0, do: ["LIMIT #{limit}"]
 
-  defp build_limit(limit) do
-    raise ArgumentError, "invalid limit: #{inspect(limit)} (expected a non-negative integer)"
-  end
+  defp build_limit(_limit), do: raise(InvalidLimit, limit: :redacted)
 end

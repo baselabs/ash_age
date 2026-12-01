@@ -578,6 +578,7 @@ defmodule AshAge.Integration.TraverseTest do
 
     # Tenant B's nodes live in a physically separate graph, wired as a real
     # Give the other tenant a reachable neighbor to check graph isolation.
+    b = create!(CtxNode, %{name: "b_secret"}, tenant: @tenant_b)
     b2 = create!(CtxNode, %{name: "b_secret2"}, tenant: @tenant_b)
     link(graph_b, "CtxNode", b.id, b2.id)
 
