@@ -12,6 +12,8 @@ defmodule AshAge.Cypher.Parameterized do
   Where `$1` is a JSON-encoded map of parameters.
   """
 
+  @type columns :: [{atom() | String.t(), atom() | String.t()}]
+
   @doc """
   Builds a parameterized Cypher query wrapped for AGE execution.
 
@@ -25,9 +27,9 @@ defmodule AshAge.Cypher.Parameterized do
   @doc """
   Builds a parameterized Cypher query with custom return type columns.
 
-  `return_types` is a keyword list like `[{:v, :agtype}, {:e, :agtype}]`.
+  `return_types` lists the names and types of the result columns.
   """
-  @spec build(atom() | String.t(), String.t(), map(), keyword()) :: {String.t(), list()}
+  @spec build(atom() | String.t(), String.t(), map(), columns()) :: {String.t(), list()}
   def build(graph, cypher, params, return_types) do
     sql = statement(graph, cypher, return_types)
     {sql, [Jason.encode!(params)]}
@@ -52,7 +54,7 @@ defmodule AshAge.Cypher.Parameterized do
   logic cannot drift between copies. Identifier/`$$`-breakout `ArgumentError`s
   propagate unchanged: they are value-free by design and must stay loud.
   """
-  @spec safe_build(atom() | String.t(), String.t(), map(), keyword()) ::
+  @spec safe_build(atom() | String.t(), String.t(), map(), columns()) ::
           {:ok, {String.t(), list()}} | {:error, :params_not_json_encodable}
   def safe_build(graph, cypher, params, return_types) do
     sql = statement(graph, cypher, return_types)
@@ -92,7 +94,7 @@ defmodule AshAge.Cypher.Parameterized do
   @doc """
   Builds a static Cypher query with custom return type columns.
   """
-  @spec build_static(atom() | String.t(), String.t(), keyword()) :: {String.t(), list()}
+  @spec build_static(atom() | String.t(), String.t(), columns()) :: {String.t(), list()}
   def build_static(graph, cypher, return_types) do
     graph_name = validate_and_stringify_graph!(graph)
     cypher = validate_cypher_body!(cypher)

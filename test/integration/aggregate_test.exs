@@ -7,6 +7,10 @@ defmodule AshAge.Integration.AggregateTest do
 
   require Ash.Query
 
+  alias Ash.Error.Invalid
+  alias Ash.Error.Query.InvalidQuery
+  alias AshAge.Errors.UnsupportedFilter
+
   # Plain (non-multitenant) resource for count/sum/avg/min/max/exists, sub-filters,
   # main-filter interaction, and the 0-row case.
   defmodule Item do
@@ -22,17 +26,25 @@ defmodule AshAge.Integration.AggregateTest do
     end
 
     attributes do
-      uuid_primary_key :id
+      uuid_primary_key :id, source: :item_key
       attribute :name, :string, public?: true
       attribute :amount, :integer, allow_nil?: false, public?: true
+      attribute :other_amount, :integer, public?: true
+      attribute :price, :decimal, public?: true
+    end
+
+    aggregates do
+      count :large_items, __MODULE__ do
+        filter expr(amount > 15)
+      end
     end
 
     actions do
-      default_accept [:name, :amount]
       defaults [:read]
 
       create :create do
-        accept [:name, :amount]
+        primary? true
+        accept [:name, :amount, :other_amount, :price]
       end
     end
   end
@@ -67,6 +79,7 @@ defmodule AshAge.Integration.AggregateTest do
       defaults [:read]
 
       create :create do
+        primary? true
         accept [:org_id, :amount]
       end
     end
@@ -97,7 +110,14 @@ defmodule AshAge.Integration.AggregateTest do
         assert {:ok, %{any: false}} = Ash.aggregate(Item, {:any, :exists})
 
         {:ok, _} = create(Item, %{amount: 1})
-        assert {:ok, %{any: true}} = Ash.aggregate(Item, {:any, :exists})
+
+        statements =
+          capture_sql(fn ->
+            assert {:ok, %{any: true}} = Ash.aggregate(Item, {:any, :exists})
+          end)
+
+        assert [statement] = Enum.filter(statements, &String.contains?(&1, "MATCH (n:Item)"))
+        assert statement =~ ~r/RETURN true AS agg0(?: SKIP 0)? LIMIT 1/
       end)
     end
 
@@ -109,18 +129,30 @@ defmodule AshAge.Integration.AggregateTest do
   end
 
   describe "aggregate respects the main query filter" do
-    test "count over a filtered query counts only matching rows (F6: ignores limit)" do
+    test "aggregates use the sorted and sliced matching rows" do
       with_graph(:itest_aggregate, fn ->
         for amount <- [10, 20, 30, 40], do: {:ok, _} = create(Item, %{amount: amount})
 
-        # F6: the aggregate must ignore any limit on the query (count the FULL filtered set).
         query =
           Item
           |> Ash.Query.for_read(:read)
           |> Ash.Query.filter(amount > 15)
+          |> Ash.Query.sort(amount: :desc)
+          |> Ash.Query.offset(1)
           |> Ash.Query.limit(1)
 
-        assert {:ok, %{big: 3}} = Ash.aggregate(query, {:big, :count})
+        assert Ash.count!(query) == 1
+        assert {:ok, %{selected: 30}} = Ash.aggregate(query, {:selected, :min, field: :amount})
+
+        assert {:ok, %{selected: 20}} =
+                 Ash.aggregate(
+                   query,
+                   {:selected, :min, field: :amount, query: [filter: [amount: [less_than: 40]]]}
+                 )
+
+        empty_slice = Ash.Query.offset(query, 3)
+        assert Ash.count!(empty_slice) == 0
+        assert {:ok, %{any: false}} = Ash.aggregate(empty_slice, {:any, :exists})
       end)
     end
 
@@ -139,6 +171,104 @@ defmodule AshAge.Integration.AggregateTest do
     end
   end
 
+  test "read loads named and query aggregates independently of the returned rows" do
+    with_graph(:itest_aggregate, fn ->
+      for amount <- [10, 20, 30], do: {:ok, _} = create(Item, %{amount: amount})
+
+      query =
+        Item
+        |> Ash.Query.filter(amount < 20)
+        |> Ash.Query.limit(1)
+        |> Ash.Query.load(:large_items)
+        |> Ash.Query.aggregate(:max_amount, :max, Item, field: :amount)
+
+      assert [%{amount: 10, large_items: 2, aggregates: %{max_amount: 30}}] = Ash.read!(query)
+    end)
+  end
+
+  test "aggregate results use their declared type and default" do
+    with_graph(:itest_aggregate, fn ->
+      assert {:ok, %{low: 99.0, empty: nil}} =
+               Ash.aggregate(Item, [
+                 {:low, :min, field: :amount, type: :float, default: 99},
+                 {:empty, :min, field: :amount}
+               ])
+
+      {:ok, _} = create(Item, %{amount: 12})
+
+      assert {:ok, %{low: 12.0}} =
+               Ash.aggregate(Item, {:low, :min, field: :amount, type: :float, default: 99})
+    end)
+  end
+
+  test "decimal aggregates compare and sum numeric values" do
+    with_graph(:itest_aggregate, fn ->
+      {:ok, _} = create(Item, %{amount: 1, price: "2.50"})
+      {:ok, _} = create(Item, %{amount: 2, price: "10.25"})
+
+      assert {:ok, %{low: low, high: high, total: total}} =
+               Ash.aggregate(Item, [
+                 {:low, :min, field: :price},
+                 {:high, :max, field: :price},
+                 {:total, :sum, field: :price}
+               ])
+
+      assert Decimal.equal?(low, Decimal.new("2.50"))
+      assert Decimal.equal?(high, Decimal.new("10.25"))
+      assert Decimal.equal?(total, Decimal.new("12.75"))
+    end)
+  end
+
+  test "fieldless distinct count uses the stored primary key" do
+    with_graph(:itest_aggregate, fn ->
+      item = Ash.create!(Item, %{amount: 10})
+
+      Item
+      |> Ash.Changeset.for_create(:create, %{amount: 20})
+      |> Ash.Changeset.force_change_attribute(:id, item.id)
+      |> Ash.create!()
+
+      assert {:ok, %{total: 2, unique: 1}} =
+               Ash.aggregate(Item, [{:total, :count}, {:unique, :count, uniq?: true}])
+    end)
+  end
+
+  test "an unsupported aggregate sub-filter returns an Ash error" do
+    query = Ash.Query.filter(Item, amount > other_amount)
+
+    with_graph(:itest_aggregate, fn ->
+      assert {:error, %Invalid{errors: errors}} =
+               Ash.aggregate(Item, {:count, :count, query: query})
+
+      assert Enum.any?(errors, &match?(%UnsupportedFilter{}, &1))
+    end)
+  end
+
+  test "aggregates with the same filter share a query" do
+    with_graph(:itest_aggregate, fn ->
+      for amount <- [10, 20, 30], do: {:ok, _} = create(Item, %{amount: amount})
+      large = Ash.Query.filter(Item, amount > 15)
+      small = Ash.Query.filter(Item, amount < 20)
+
+      statements =
+        capture_sql(fn ->
+          assert {:ok, %{large: 2, low: 20, high: 30, small: 1}} =
+                   Ash.aggregate(Item, [
+                     {:large, :count, query: large},
+                     {:low, :min, field: :amount, query: large},
+                     {:high, :max, field: :amount, query: large},
+                     {:small, :count, query: small}
+                   ])
+        end)
+
+      queries = Enum.filter(statements, &String.contains?(&1, "MATCH (n:Item)"))
+      assert length(queries) == 2
+      assert [shared] = Enum.filter(queries, &String.contains?(&1, "min(n.`amount`)"))
+      assert shared =~ "count(n)"
+      assert shared =~ "max(n.`amount`)"
+    end)
+  end
+
   describe "cross-tenant isolation (F4 tripwire)" do
     test ":attribute aggregate under tenant A counts ONLY A's rows" do
       with_graph(:itest_aggregate_tenant, fn ->
@@ -155,6 +285,23 @@ defmodule AshAge.Integration.AggregateTest do
                  {:ok, %{count: 5}},
                  Ash.aggregate(TenantItem, {:count, :count}, tenant: org_a)
                )
+
+        query =
+          TenantItem
+          |> Ash.Query.aggregate(:tenant_count, :count, TenantItem)
+          |> Ash.Query.limit(1)
+
+        assert [%{aggregates: %{tenant_count: 3}}] = Ash.read!(query, tenant: org_a)
+        assert [%{aggregates: %{tenant_count: 2}}] = Ash.read!(query, tenant: org_b)
+      end)
+    end
+
+    test "fieldless distinct count rejects a composite primary key" do
+      with_graph(:itest_aggregate_tenant, fn ->
+        assert {:error, %Invalid{errors: errors}} =
+                 Ash.aggregate(TenantItem, {:count, :count, uniq?: true}, tenant: "org-a")
+
+        assert Enum.any?(errors, &match?(%InvalidQuery{}, &1))
       end)
     end
   end
@@ -185,6 +332,7 @@ defmodule AshAge.Integration.AggregateTest do
       defaults [:read]
 
       create :create do
+        primary? true
         accept [:data]
       end
     end

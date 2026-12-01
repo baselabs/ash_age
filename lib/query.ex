@@ -39,7 +39,7 @@ defmodule AshAge.Query do
           filters: [String.t()],
           sort: [{atom(), Ash.Sort.sort_order()}],
           params: map(),
-          aggregates: [Ash.Query.Aggregate.t()]
+          aggregates: [{t(), Ash.Query.Aggregate.t(), String.t() | :exists}]
         }
 
   @doc """
@@ -67,66 +67,44 @@ defmodule AshAge.Query do
   end
 
   @doc """
-  Builds the Cypher for a single aggregate over the query's filtered set.
-
-  `MATCH (n:LABEL) WHERE <main filter> [AND <aggregate sub-filter>] RETURN <expr> AS agg`.
-  Deliberately emits NO `LIMIT`/`SKIP`/`ORDER BY` even when the query carries them
-  (the AshPostgres/ETS contract): an aggregate is computed over the FULL filtered
-  set, not a page of it. The aggregate's own sub-query filter (its `query` field)
-  is AND-ed into the WHERE so each aggregate narrows independently (one query is
-  issued per aggregate by `run_aggregate_query/3`).
+  Builds one projection for aggregates over the same filtered row slice.
   """
-  @spec aggregate_cypher(t(), Ash.Query.Aggregate.t(), atom() | String.t()) ::
-          {String.t(), map()}
-  def aggregate_cypher(query, aggregate, label) do
-    label = AshAge.Migration.validate_identifier!(label)
+  @spec aggregate_cypher(t(), [String.t()] | :exists) ::
+          {String.t(), map(), [{String.t(), :agtype}]}
+  def aggregate_cypher(query, projection) do
+    label = AshAge.Migration.validate_identifier!(query.label)
+    {where_parts, query} = build_where(query)
+    {selection, columns} = aggregate_projection(query, projection)
+    parts = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts) ++ selection
 
-    {main_parts, query} = build_where(query)
-    {sub_parts, query} = sub_filter_clause(aggregate, query)
-    where_parts = main_parts ++ sub_parts
-
-    field = resolve_property(query, aggregate.field)
-    expr = AshAge.Query.Aggregate.expr({aggregate.kind, field, uniq_opts(aggregate)})
-
-    parts =
-      ["MATCH (n:#{label})"] ++
-        build_where_clause(where_parts) ++
-        ["RETURN #{expr} AS agg"]
-
-    {Enum.join(parts, " "), query.params}
+    {Enum.join(parts, " "), query.params, columns}
   end
 
-  # The aggregate's own sub-query filter → a WHERE fragment via the read-path
-  # Filter translator. `aggregate.query` may be an Ash.Query (resolved), a keyword
-  # list (resolved later by Ash — treated as no sub-filter here), or nil.
-  defp sub_filter_clause(%Ash.Query.Aggregate{query: %Ash.Query{} = agg_query} = _agg, query) do
-    case agg_query.filter do
-      nil -> {[], query}
-      filter -> translate_sub_filter(filter, query)
-    end
+  defp aggregate_projection(query, :exists) do
+    # Ordering and positive limits cannot affect whether any rows survive SKIP.
+    limit = if query.limit == 0, do: 0, else: 1
+
+    {["RETURN true AS agg0"] ++ build_skip(query.offset) ++ build_limit(limit),
+     [{"agg0", :agtype}]}
   end
 
-  defp sub_filter_clause(_agg, query), do: {[], query}
+  defp aggregate_projection(query, expressions) do
+    columns = Enum.with_index(expressions, fn _expr, index -> {"agg#{index}", :agtype} end)
 
-  defp translate_sub_filter(filter, query) do
-    case AshAge.Query.Filter.translate(filter, query) do
-      {:ok, query, ""} ->
-        {[], query}
+    selection =
+      Enum.zip_with(expressions, columns, fn expression, {column, :agtype} ->
+        "#{expression} AS #{column}"
+      end)
+      |> Enum.join(", ")
 
-      {:ok, query, clause} ->
-        {[clause], query}
-
-      # Fail CLOSED: silently dropping an aggregate sub-filter would broaden the
-      # set (a count meant to be narrowed) — a silent-correctness leak. The
-      # UnsupportedFilter is structural (operator + field), value-free, so safe
-      # to raise across the callback boundary (AGENTS.md rule 5).
-      {:error, %AshAge.Errors.UnsupportedFilter{} = err} ->
-        raise err
-    end
+    {aggregate_slice(query) ++ ["RETURN " <> selection], columns}
   end
 
-  defp uniq_opts(%Ash.Query.Aggregate{uniq?: true}), do: [uniq?: true]
-  defp uniq_opts(_), do: []
+  defp aggregate_slice(%{limit: nil, offset: offset}) when offset in [nil, 0], do: []
+
+  defp aggregate_slice(query) do
+    ["WITH n"] ++ build_order_by(query) ++ build_skip(query.offset) ++ build_limit(query.limit)
+  end
 
   @doc """
   Builds the Cypher for a bulk destroy by query.

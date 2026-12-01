@@ -10,6 +10,29 @@ defmodule AshAge.QueryTest do
     struct(%Query{graph: :g, label: :Person, repo: __MODULE__}, fields)
   end
 
+  describe "aggregate_cypher/2" do
+    test "uses one projection over the sorted slice for compatible aggregates" do
+      sliced = query(sort: [age: :desc], offset: 2, limit: 3)
+
+      assert {cypher, %{}, [{"agg0", :agtype}, {"agg1", :agtype}]} =
+               Query.aggregate_cypher(sliced, ["count(n)", "min(n.`age`)"])
+
+      assert cypher ==
+               "MATCH (n:Person) WITH n ORDER BY n.`age` DESC SKIP 2 LIMIT 3 " <>
+                 "RETURN count(n) AS agg0, min(n.`age`) AS agg1"
+    end
+
+    test "exists probes the first row after the offset and honors a zero limit" do
+      positive = query(sort: [age: :desc], offset: 2, limit: 5)
+
+      assert {"MATCH (n:Person) RETURN true AS agg0 SKIP 2 LIMIT 1", %{}, [{"agg0", :agtype}]} =
+               Query.aggregate_cypher(positive, :exists)
+
+      assert {"MATCH (n:Person) RETURN true AS agg0 LIMIT 0", %{}, [{"agg0", :agtype}]} =
+               Query.aggregate_cypher(query(limit: 0), :exists)
+    end
+  end
+
   describe "to_cypher/1" do
     test "builds a MATCH ... RETURN for a bare query" do
       {cypher, params} = Query.to_cypher(query())

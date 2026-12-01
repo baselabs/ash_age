@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Load same-resource aggregates on records using the aggregate's own filter and tenant scope.
+- Apply sort, offset, and limit to the rows used by direct aggregates.
+- Honor aggregate result types and defaults, resolve fieldless distinct counts by primary key,
+  and return unsupported filter errors through Ash's non-bang APIs.
+- Stop existence scans at the first match and evaluate aggregates with the same filter together.
+
 - Honor Ash's null ordering in reads, keyset pagination, and bounded mutations.
 
 - Resolve attribute tenants through `Ash.ToTenant` and the resource's `parse_attribute` before

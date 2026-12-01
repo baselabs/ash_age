@@ -164,7 +164,7 @@ defmodule AshAge.DataLayer do
   alias Ash.Actions.Helpers.Bulk, as: BulkHelpers
   alias Ash.Error.Changes.{InvalidAttribute, InvalidChanges, StaleRecord}
   alias Ash.Error.Invalid.TenantRequired
-  alias Ash.Error.Query.InvalidFilterValue
+  alias Ash.Error.Query.{AggregatesNotSupported, InvalidFilterValue}
   alias Ash.Error.Unknown.UnknownError
   alias AshAge.Cypher.Expr
   alias AshAge.Cypher.Parameterized
@@ -173,7 +173,7 @@ defmodule AshAge.DataLayer do
   alias AshAge.Identity
   alias AshAge.Migration
   alias AshAge.Multitenancy
-  alias AshAge.Query.Filter
+  alias AshAge.Query.{Aggregate, Filter}
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
   alias Ecto.Adapters.SQL
@@ -385,43 +385,72 @@ defmodule AshAge.DataLayer do
         execute_query(query, sql, pg_params, :read)
       end
 
-    case result do
-      {:ok, %{rows: rows}} ->
-        property_map = Info.property_map(resource)
-        attribute_types = Info.attribute_types(resource)
-
-        records =
-          Enum.map(rows, fn [agtype_text] ->
-            vertex = Agtype.decode(agtype_text)
-
-            attrs =
-              Cast.vertex_to_resource_attrs(vertex, property_map, attribute_types)
-
-            struct(resource, attrs)
-          end)
-
-        {:ok, records}
-
-      {:error, _} = error ->
-        error
+    with {:ok, %{rows: rows}} <- result do
+      load_read_aggregates(decode_records(resource, rows), query.aggregates)
     end
   end
+
+  defp load_read_aggregates([], _aggregates), do: {:ok, []}
+  defp load_read_aggregates(records, []), do: {:ok, records}
+
+  defp load_read_aggregates(records, aggregates) do
+    with {:ok, values} <- run_aggregate_groups(aggregates) do
+      {:ok, Enum.map(records, &load_record_aggregates(&1, aggregates, values))}
+    end
+  end
+
+  defp load_record_aggregates(record, aggregates, values) do
+    Enum.reduce(aggregates, record, fn {_scope, aggregate, _expression}, record ->
+      put_aggregate(record, aggregate, Map.fetch!(values, aggregate.name))
+    end)
+  end
+
+  defp put_aggregate(record, %{load: nil, name: name}, value),
+    do: Map.update!(record, :aggregates, &Map.put(&1, name, value))
+
+  defp put_aggregate(record, %{load: load}, value), do: Map.put(record, load, value)
 
   # === Aggregate Callbacks ===
 
   @impl true
-  def add_aggregate(query, aggregate, _resource) do
-    {:ok, %{query | aggregates: query.aggregates ++ [aggregate]}}
-  end
+  def add_aggregate(query, aggregate, resource), do: add_aggregates(query, [aggregate], resource)
 
   @impl true
   def add_aggregates(query, aggregates, resource) do
-    # add_aggregate/3 always returns {:ok, _} (it appends and never fails), so the
-    # reduce threads {:ok, query} straight through. (A `case … err -> {:halt, err}`
-    # clause here would be unreachable — dialyzer pattern_match_cov.)
-    Enum.reduce(aggregates, {:ok, query}, fn agg, {:ok, q} ->
-      add_aggregate(q, agg, resource)
-    end)
+    with {:ok, entries} <-
+           prepare_aggregates(aggregates, resource, &read_aggregate_scope(query, &1)) do
+      {:ok, %{query | aggregates: query.aggregates ++ entries}}
+    end
+  end
+
+  defp read_aggregate_scope(query, aggregate) do
+    # Ash prepares the aggregate filter and tenant independently of the outer read.
+    # The aggregate runs on the outer read's connection, under its RLS session.
+    ash_query = Ash.Query.unset(aggregate.query, :sort)
+
+    with {:ok, scope} <- Ash.Query.data_layer_query(ash_query),
+         :ok <- validate_expression(scope),
+         :ok <- validate_aggregate_rls_scope(query, scope, aggregate) do
+      {:ok, %{scope | repo: query.repo, timeout: query.timeout}}
+    end
+  end
+
+  defp validate_aggregate_rls_scope(%{tenant_value: nil}, _scope, _aggregate), do: :ok
+
+  defp validate_aggregate_rls_scope(
+         %{tenant_value: tenant},
+         %{tenant_value: tenant},
+         %{multitenancy: multitenancy}
+       )
+       when multitenancy != :bypass,
+       do: :ok
+
+  defp validate_aggregate_rls_scope(query, _scope, _aggregate) do
+    {:error,
+     AggregatesNotSupported.exception(
+       resource: query.resource,
+       feature: "loading aggregates outside the read's RLS tenant"
+     )}
   end
 
   @impl true
@@ -450,72 +479,70 @@ defmodule AshAge.DataLayer do
   end
 
   defp run_aggregate_query_body(query, aggregates, resource) do
-    # One Cypher per aggregate. AGE Cypher has no per-aggregate FILTER clause, so
-    # aggregates with distinct sub-filters cannot share one MATCH...RETURN. Each
-    # aggregate narrows independently; the cost is N round-trips for N aggregates
-    # (rarely more than a few).
-    Enum.reduce_while(aggregates, {:ok, %{}}, fn agg, {:ok, acc} ->
-      case run_one_aggregate(query, agg, resource) do
-        {:ok, value} -> {:cont, {:ok, Map.put(acc, agg.name, value)}}
-        {:error, _} = err -> {:halt, err}
+    with {:ok, entries} <-
+           prepare_aggregates(aggregates, resource, &direct_aggregate_scope(query, &1)) do
+      run_aggregate_groups(entries)
+    end
+  end
+
+  defp direct_aggregate_scope(query, %{query: %{filter: nil}}), do: {:ok, query}
+
+  defp direct_aggregate_scope(query, %{query: %{filter: filter}}) do
+    filter(query, filter, query.resource)
+  end
+
+  defp prepare_aggregates(aggregates, resource, scope_for) do
+    Enum.reduce_while(aggregates, {:ok, []}, fn aggregate, {:ok, entries} ->
+      with {:ok, expression} <- Aggregate.expression(aggregate, resource),
+           {:ok, scope} <- scope_for.(aggregate) do
+        {:cont, {:ok, [{scope, aggregate, expression} | entries]}}
+      else
+        {:error, _} = error -> {:halt, error}
       end
     end)
   end
 
-  defp run_one_aggregate(query, agg, resource) do
-    label = validated_label(resource)
-
-    # A binary-storage field is stored as `$age64$` base64, which is
-    # NOT byte-order-preserving. min/max over it would return the
-    # lexicographically-extreme base64 string (silently wrong + a type mismatch);
-    # sum/avg are nonsensical on ciphertext. Reject as UnsupportedFilter — the
-    # same guard `Filter.rangeable/2` applies to the filter path (filter.ex:214).
-    with :ok <- aggregate_field_rangeable?(resource, agg) do
-      {cypher, params} = AshAge.Query.aggregate_cypher(query, agg, label)
-
-      case build_and_query(query, query.graph, cypher, params, :read, agg: :agtype) do
-        {:ok, %{rows: [[val_text]]}} ->
-          {:ok, decode_aggregate(agg, Agtype.decode(val_text), resource)}
-
-        # count/exists over an empty set still return [[0]] in AGE; this guard is
-        # for the should-not-happen no-row case. Return the kind's zero value.
-        {:ok, %{rows: []}} ->
-          {:ok, AshAge.Query.Aggregate.decode_value(agg.kind, 0)}
-
-        {:error, _} = error ->
-          error
+  defp run_aggregate_groups(entries) do
+    entries
+    |> Enum.group_by(
+      fn {scope, _aggregate, expression} -> {scope, expression == :exists} end,
+      fn {_scope, aggregate, expression} -> {aggregate, expression} end
+    )
+    |> Enum.reduce_while({:ok, %{}}, fn group, {:ok, acc} ->
+      case run_aggregate_group(group) do
+        {:ok, values} -> {:cont, {:ok, Map.merge(acc, values)}}
+        {:error, _} = error -> {:halt, error}
       end
+    end)
+  end
+
+  defp run_aggregate_group({{query, exists?}, group}) do
+    projection = if exists?, do: :exists, else: Enum.map(group, &elem(&1, 1))
+    {cypher, params, columns} = AshAge.Query.aggregate_cypher(query, projection)
+
+    with {:ok, %{rows: rows}} <-
+           build_and_query(query, query.graph, cypher, params, :read, columns) do
+      decode_aggregate_group(Enum.map(group, &elem(&1, 0)), exists?, rows)
     end
   end
 
-  defp decode_aggregate(%{kind: kind, field: field}, value, resource)
-       when kind in [:min, :max] do
-    Cast.coerce_value(value, Map.fetch!(Info.attribute_types(resource), field))
+  defp decode_aggregate_group(aggregates, true, rows) do
+    {:ok, Map.new(aggregates, &{&1.name, rows != []})}
   end
 
-  defp decode_aggregate(%{kind: kind}, value, _resource),
-    do: AshAge.Query.Aggregate.decode_value(kind, value)
-
-  # Only the field-bearing comparison/arithmetic aggregates can hit the binary
-  # hole. count/exists take no field (they count vertices), so they are always OK.
-  defp aggregate_field_rangeable?(_resource, %Ash.Query.Aggregate{kind: kind})
-       when kind in [:count, :exists],
-       do: :ok
-
-  defp aggregate_field_rangeable?(resource, %Ash.Query.Aggregate{kind: kind, field: field})
-       when kind in [:min, :max, :sum, :avg] do
-    attr = Ash.Resource.Info.attribute(resource, field)
-    type = if attr, do: attr.type, else: nil
-    constraints = if attr && is_list(attr.constraints), do: attr.constraints, else: []
-
-    if Cast.binary_storage?(type, constraints) do
-      {:error, UnsupportedFilter.exception(operator: kind, field: field)}
-    else
-      :ok
-    end
+  defp decode_aggregate_group(aggregates, false, [row]) when length(aggregates) == length(row) do
+    aggregates
+    |> Enum.zip(row)
+    |> Enum.reduce_while({:ok, %{}}, fn {aggregate, raw}, {:ok, values} ->
+      case Aggregate.decode(aggregate, raw) do
+        {:ok, value} -> {:cont, {:ok, Map.put(values, aggregate.name, value)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
   end
 
-  defp aggregate_field_rangeable?(_resource, _agg), do: :ok
+  defp decode_aggregate_group(_aggregates, false, _rows),
+    do: {:error, QueryFailed.exception(reason: :invalid_aggregate_result)}
 
   # === CRUD Callbacks ===
 
@@ -1877,6 +1904,9 @@ defmodule AshAge.DataLayer do
     query = reserve_attr_params(query, resource)
 
     case Filter.translate(filter, query) do
+      {:ok, query, ""} ->
+        {:ok, query}
+
       {:ok, query, where_clause} ->
         {:ok, %{query | filters: query.filters ++ [where_clause]}}
 

@@ -37,7 +37,6 @@ defmodule AshAge.Query.AggregateTest do
       assert Aggregate.expr({:sum, :amount, []}) == "sum(n.`amount`)"
       assert Aggregate.expr({:max, "score", []}) == "max(n.`score`)"
       assert Aggregate.expr({:count, :email, [uniq?: true]}) == "count(DISTINCT n.`email`)"
-      assert Aggregate.expr({:exists, nil, []}) == "count(n)"
 
       # Cypher-keyword field names themselves
       assert Aggregate.expr({:count, :count, []}) == "count(n.`count`)"
@@ -45,31 +44,13 @@ defmodule AshAge.Query.AggregateTest do
     end
   end
 
-  describe "expr/1 — structural rejections (loud, not silent)" do
-    test "sum/avg/min/max require a field" do
-      assert_raise ArgumentError, ~r/requires a field/, fn ->
-        Aggregate.expr({:sum, nil, []})
-      end
-    end
+  describe "decode/2" do
+    test "loads values with the result type and defaults only nulls" do
+      aggregate = %{type: :float, constraints: [], default_value: 9}
 
-    test "uniq? on sum/avg/min/max is rejected (AGE has no DISTINCT form for these)" do
-      assert_raise ArgumentError, ~r/uniq\?: true/, fn ->
-        Aggregate.expr({:sum, :amount, [uniq?: true]})
-      end
-    end
-  end
-
-  describe "decode_value/2" do
-    test "exists reduces a count to a boolean" do
-      assert Aggregate.decode_value(:exists, 0) == false
-      assert Aggregate.decode_value(:exists, 3) == true
-      assert Aggregate.decode_value(:exists, nil) == false
-    end
-
-    test "other kinds pass the decoded value through" do
-      assert Aggregate.decode_value(:count, 7) == 7
-      assert Aggregate.decode_value(:sum, 60) == 60
-      assert Aggregate.decode_value(:avg, 20.0) == 20.0
+      assert Aggregate.decode(aggregate, "7") == {:ok, 7.0}
+      assert Aggregate.decode(aggregate, nil) == {:ok, 9.0}
+      assert Aggregate.decode(aggregate, "null") == {:ok, 9.0}
     end
   end
 end
