@@ -1432,7 +1432,7 @@ defmodule AshAge.DataLayer do
   end
 
   defp update_many_scope(resource, tenant) do
-    required? = not Ash.Resource.Info.multitenancy_global?(resource)
+    required? = !Ash.Resource.Info.multitenancy_global?(resource)
     Multitenancy.attribute_scope(resource, tenant, required?)
   end
 
