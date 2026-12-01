@@ -7,6 +7,10 @@ defmodule AshAge.Integration.KeywordAttrTest do
   require Ash.Query
   @moduletag :integration
 
+  defmodule State do
+    use Ash.Type.Enum, values: [:open, :closed]
+  end
+
   defmodule Item do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -21,7 +25,7 @@ defmodule AshAge.Integration.KeywordAttrTest do
       edge :rel do
         label(:REL)
         destination(Item)
-        properties([:label])
+        properties([:label, :state])
       end
     end
 
@@ -36,6 +40,7 @@ defmodule AshAge.Integration.KeywordAttrTest do
 
       attribute(:title, :string, source: :label, public?: true)
       attribute(:score, :integer, source: :sum, public?: true)
+      attribute(:state, State, default: :open, public?: true)
     end
 
     relationships do
@@ -72,6 +77,7 @@ defmodule AshAge.Integration.KeywordAttrTest do
         argument(:to_count, :integer)
         # Edge property named `label` — a Cypher keyword — set on `e`.
         argument(:label, :string)
+        argument(:state, State, default: :open)
         change({AshAge.Changes.CreateEdge, edge: :rel, to: :to_count})
       end
 
@@ -109,6 +115,15 @@ defmodule AshAge.Integration.KeywordAttrTest do
       assert updated.key == 1
       assert [%{key: 1}, %{key: 2}, %{key: 3}] =
                Item |> Ash.Query.sort(key: :asc) |> Ash.read!()
+    end)
+  end
+
+  test "reads stored enum values through enum filters and aggregates" do
+    with_graph("itest_kw", fn ->
+      seed()
+
+      assert [%{state: :open} | _] = Item |> Ash.Query.filter(state in [:open]) |> Ash.read!()
+      assert {:ok, %{phase: :open}} = Ash.aggregate(Item, {:phase, :min, [field: :state]})
     end)
   end
 

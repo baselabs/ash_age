@@ -66,10 +66,8 @@ defmodule AshAge.MixProject do
       {:postgrex, ">= 0.22.4 and < 2.0.0-0"},
       {:db_connection, ">= 2.10.3 and < 3.0.0-0"},
       {:telemetry, "~> 1.0"},
-      # Not called directly: Ecto and Postgrex bring Decimal, and Reactor (through Ash)
-      # brings Ymlr. Declared only so no consumer resolves a release with a published
-      # advisory (Decimal before 3.1.2, Ymlr before 5.1.6).
-      {:decimal, ">= 3.1.2 and < 4.0.0-0", optional: true},
+      {:decimal, ">= 3.1.2 and < 4.0.0-0"},
+      # Constrain Reactor's transitive dependency to versions without the published advisory.
       {:ymlr, ">= 5.1.6 and < 6.0.0-0", optional: true},
 
       # Dev/Test dependencies

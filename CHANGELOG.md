@@ -25,6 +25,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dump and load typed graph properties with Ash's storage callbacks, including filter values,
+  keys, edge arguments, arrays, and composite types. Existing scalar booleans, integers, floats,
+  strings, atoms, enums, case-insensitive strings, decimals, canonical UUIDs, and tagged binary
+  values retain their stored representation. Date, time, and datetime use ISO 8601. Temporal
+  types with fixed precision use the precision declared by Ash (for example, microsecond
+  datetimes include six digits). Vectors, ranges, durations, and functions gain representations
+  for values that previously could not be JSON-encoded.
+  Arrays follow their item codec. Arrays of binary values now tag each item, and `:term` stores
+  the tagged external term bytes. A union stored directly previously contained just its value.
+  Unions now store the native discriminator and payload unless configured to store a map with
+  an in-band tag. Typed maps, structs,
+  embedded resources, and custom types store whatever their declared dump callbacks emit.
+  Untyped maps retain their JSON representation.
+
+  Before switching applications, compare the old and new encodings for affected attributes and
+  edge properties, including indexed or tenant keys. Stop writers and back up the graph. Read
+  affected values through the previous release or from a backup and reconstruct each logical
+  value with its declared Ash type. For historical unions whose discriminator was discarded,
+  supply it from the original data when the payload is ambiguous. Encode each reconstructed
+  value with `AshAge.Type.Cast.serialize_value(value, {type, constraints})`. In the migration
+  transaction, pass the encoded value and graph element ID as parameters to the Cypher rewrite.
+  For a vertex, use `MATCH (n:Item) WHERE id(n) = $id SET n.\`state\` = $value RETURN n`.
+  For an edge, use `MATCH ()-[r:REL]->() WHERE id(r) = $id SET r.\`state\` = $value RETURN r`.
+  Verify exactly one row was rewritten per ID. Rebuild dependent indexes and resume traffic only
+  after the new application reads and matches the migrated values.
 - Honor Ash attribute `source:` for graph properties, identity indexes, and tenant RLS policies.
   Before upgrading a graph written with a different logical and source name, stop writers, back
   up the graph, and check that the source property is unused on that label. In each affected

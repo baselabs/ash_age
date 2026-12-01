@@ -67,7 +67,7 @@ defmodule AshAge.Cypher.Expr do
   def translate(expr, %{taken: taken, count: count} = acc) do
     internal = %{taken: taken, count: count, params: %{}, resource: Map.get(acc, :resource)}
 
-    case do_translate(expr, internal) do
+    case typed_literal_operand(expr, Map.get(acc, :type), internal) do
       {:ok, frag, acc} -> {:ok, frag, acc.params}
       {:error, _} = err -> err
     end
@@ -318,34 +318,15 @@ defmodule AshAge.Cypher.Expr do
   # so binary/date/etc. literals match the stored wire form. Non-literal nodes
   # (refs, exprs) translate via the normal operand path (the type only governs
   # bare values — a nested expr carries its own typing).
+  defp typed_literal_operand(node, nil, acc), do: do_translate(node, acc)
+
   defp typed_literal_operand(node, type, acc) do
-    cond do
-      match?(%Ref{}, node) ->
-        operand(node, acc)
-
-      literal_value?(node) ->
-        # Primitives + the calendar structs Ash uses for
-        # :date/:datetime/:naive_datetime/:time — all handled by
-        # Cast.serialize_value (binary → $age64$, dates → ISO8601). Without this
-        # a date literal in an atomic-expr equality fell to the catch-all reject
-        # even though Cast supports it.
-        alloc_param(acc, Cast.serialize_value(node, type))
-
-      true ->
-        operand(node, acc)
+    if Ash.Expr.expr?(node) do
+      operand(node, acc)
+    else
+      alloc_param(acc, Cast.serialize_value(node, type))
     end
   end
-
-  # Bare primitives plus the calendar structs Cast.serialize_value can encode.
-  defp literal_value?(v)
-       when is_binary(v) or is_integer(v) or is_float(v) or is_boolean(v) or is_nil(v),
-       do: true
-
-  defp literal_value?(%Date{}), do: true
-  defp literal_value?(%DateTime{}), do: true
-  defp literal_value?(%NaiveDateTime{}), do: true
-  defp literal_value?(%Time{}), do: true
-  defp literal_value?(_), do: false
 
   defp operand(node, acc) do
     case do_translate(node, acc) do
@@ -368,7 +349,7 @@ defmodule AshAge.Cypher.Expr do
   # range op on it silently returns wrong results.
   defp range_compare(left, op, right, attr, acc) do
     with :ok <- rangeable(attr) do
-      binop(left, op, right, acc)
+      eq_compare(left, op, right, acc)
     end
   end
 

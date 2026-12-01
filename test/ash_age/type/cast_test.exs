@@ -8,6 +8,37 @@ defmodule AshAge.Type.CastTest do
 
   defp vertex(props, id \\ nil), do: %Vertex{id: id, label: "L", properties: props}
 
+  defmodule Phase do
+    use Ash.Type.Enum, values: [:open, :closed]
+  end
+
+  test "dumps and loads enum and UUID values, retaining their stored strings" do
+    uuid = "11111111-1111-4111-8111-111111111111"
+
+    assert Cast.serialize_value(:open, Phase) == "open"
+    assert Cast.coerce_value("open", Phase) == :open
+    assert Cast.serialize_value(uuid, :uuid) == uuid
+    assert Cast.coerce_value(uuid, :uuid) == uuid
+  end
+
+  test "dumps and loads constrained composite types through their nested codecs" do
+    spec = {Ash.Type.Map, fields: [phase: [type: Phase, constraints: []]]}
+    wire = Cast.serialize_value(%{phase: :open}, spec)
+
+    assert wire == %{phase: "open"}
+    assert Cast.coerce_value(%{"phase" => "open"}, spec) == %{phase: :open}
+  end
+
+  test "conversion errors omit property values" do
+    assert_raise ArgumentError, "could not dump graph property to its Ash storage type", fn ->
+      Cast.serialize_value("invalid integer", :integer)
+    end
+
+    assert_raise ArgumentError, "could not load graph property from its Ash storage type", fn ->
+      Cast.coerce_value("unrecognized phase", Phase)
+    end
+  end
+
   describe "vertex_to_resource_attrs/3" do
     test "maps known properties to attribute names" do
       attr_map = %{"name" => :name, "age" => :age}
@@ -152,7 +183,7 @@ defmodule AshAge.Type.CastTest do
     test "true for :binary, Ash.Type.Binary, and binary-storage wrappers" do
       assert Cast.binary_storage?(:binary)
       assert Cast.binary_storage?(Ash.Type.Binary)
-      # storage_type resolution, not literal-list membership (spec D6/C3)
+      # storage_type resolution, not literal-list membership
       assert Cast.binary_storage?(Ash.Type.UrlEncodedBinary)
     end
 
@@ -208,10 +239,6 @@ defmodule AshAge.Type.CastTest do
     end
 
     test "coerces ISO strings for NewType wrappers over date/datetime, like builtins" do
-      # Pre-fix these returned the STRING (literal type-list dispatch missed
-      # wrappers), silently breaking the traverse F3 keyed map for NewType-date
-      # PKs — the write side serializes %Date{} -> ISO regardless of type, so
-      # coerce must be symmetric for every type whose STORAGE is date/datetime.
       assert Cast.coerce_value("2020-01-02", WrappedDate) == ~D[2020-01-02]
       assert Cast.coerce_value("2026-06-30T12:00:00Z", WrappedUtc) == ~U[2026-06-30 12:00:00Z]
       assert Cast.coerce_value("2026-06-30T12:00:00", WrappedNaive) == ~N[2026-06-30 12:00:00]
@@ -222,7 +249,7 @@ defmodule AshAge.Type.CastTest do
       assert Cast.coerce_value("2020-01-02", Ash.Type.Date) == ~D[2020-01-02]
 
       assert Cast.coerce_value("2026-06-30T12:00:00Z", :utc_datetime_usec) ==
-               ~U[2026-06-30 12:00:00Z]
+               ~U[2026-06-30 12:00:00.000000Z]
 
       assert Cast.coerce_value("2026-06-30T12:00:00", Ash.Type.NaiveDatetime) ==
                ~N[2026-06-30 12:00:00]
@@ -287,7 +314,8 @@ defmodule AshAge.Type.CastTest do
       # {:array, type}'s second element is a type, never a keyword list — it
       # must resolve as a bare (non-binary-storage) type, not as a spec tuple
       refute Cast.binary_storage?({:array, Ash.Type.Binary})
-      assert Cast.serialize_value("x", {:array, :binary}) == "x"
+      assert Cast.serialize_value(["x"], {:array, :binary}) == [Cast.encode_binary("x")]
+      assert Cast.coerce_value([Cast.encode_binary("x")], {:array, :binary}) == ["x"]
     end
 
     test "date specs coerce with constraints carried" do

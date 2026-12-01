@@ -453,7 +453,7 @@ defmodule AshAge.DataLayer do
 
       case build_and_query(query.repo, query.graph, cypher, params, :read, agg: :agtype) do
         {:ok, %{rows: [[val_text]]}} ->
-          {:ok, AshAge.Query.Aggregate.decode_value(agg.kind, Agtype.decode(val_text))}
+          {:ok, decode_aggregate(agg, Agtype.decode(val_text), resource)}
 
         # count/exists over an empty set still return [[0]] in AGE; this guard is
         # for the should-not-happen no-row case. Return the kind's zero value.
@@ -465,6 +465,14 @@ defmodule AshAge.DataLayer do
       end
     end
   end
+
+  defp decode_aggregate(%{kind: kind, field: field}, value, resource)
+       when kind in [:min, :max] do
+    Cast.coerce_value(value, Map.fetch!(Info.attribute_types(resource), field))
+  end
+
+  defp decode_aggregate(%{kind: kind}, value, _resource),
+    do: AshAge.Query.Aggregate.decode_value(kind, value)
 
   # Only the field-bearing comparison/arithmetic aggregates can hit the binary
   # hole. count/exists take no field (they count vertices), so they are always OK.
@@ -752,11 +760,19 @@ defmodule AshAge.DataLayer do
 
   defp atomic_set_clauses(resource, changeset, taken) do
     initial = %{taken: MapSet.new(taken), count: 0, params: %{}}
+    types = Info.attribute_types(resource)
 
     result =
       Enum.reduce_while(changeset.atomics, {:ok, [], initial}, fn {attr, value},
                                                                   {:ok, clauses, acc} ->
-        case Expr.translate(value, %{taken: acc.taken, count: acc.count, resource: resource}) do
+        options = %{
+          taken: acc.taken,
+          count: acc.count,
+          resource: resource,
+          type: Map.fetch!(types, attr)
+        }
+
+        case Expr.translate(value, options) do
           {:ok, frag, expr_params} ->
             attr_str = Info.property(resource, attr)
             clause = "n.`#{attr_str}` = #{frag}"

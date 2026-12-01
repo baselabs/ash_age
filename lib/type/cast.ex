@@ -6,7 +6,10 @@ defmodule AshAge.Type.Cast do
   Cast functions for mapping AGE vertex data to Ash resource attributes.
   """
 
+  alias Ash.Range
+  alias Ash.Vector
   alias AshAge.Type.Vertex
+  alias Ecto.UUID
 
   # Wire-format tag prefixing every ash_age-encoded binary value. Its purpose is
   # to make read-back deterministic: a stored string carries the tag iff ash_age
@@ -18,9 +21,7 @@ defmodule AshAge.Type.Cast do
   @binary_tag "$age64$"
 
   @doc false
-  # Encodes a raw binary value for AGE storage: tag + base64. Used by
-  # serialize_value/2 below on the write path (the encode counterpart of the
-  # `@binary_tag`-prefixed coerce clause below).
+  # Keep arbitrary bytes in the existing tagged AGE string format.
   def encode_binary(value) when is_binary(value), do: @binary_tag <> Base.encode64(value)
 
   @doc false
@@ -57,22 +58,53 @@ defmodule AshAge.Type.Cast do
   defp normalize_spec(type), do: {type, []}
 
   @doc false
-  # Serializes an attribute/argument value for AGE storage or match-param use.
-  # Binary-storage values are tagged + base64-encoded so raw bytes survive
-  # `Jason.encode!` and read-back is deterministic; date/datetime values become
-  # ISO8601; everything else passes through. Accepts a type spec (see
-  # normalize_spec/1). Moved from AshAge.DataLayer in S7 so level-3 modules
-  # (Query.Filter) can call it without importing level 5.
-  def serialize_value(%DateTime{} = dt, _spec), do: DateTime.to_iso8601(dt)
-  def serialize_value(%NaiveDateTime{} = ndt, _spec), do: NaiveDateTime.to_iso8601(ndt)
-  def serialize_value(%Date{} = d, _spec), do: Date.to_iso8601(d)
-
-  def serialize_value(value, spec) when is_binary(value) do
+  def serialize_value(value, spec) do
     {type, constraints} = normalize_spec(spec)
-    if binary_storage?(type, constraints), do: encode_binary(value), else: value
+
+    case storage_class(type, constraints) do
+      nil -> value
+      storage -> dump(type, value, constraints, storage)
+    end
   end
 
-  def serialize_value(value, _spec), do: value
+  defp dump(type, value, constraints, storage) do
+    case Ash.Type.dump_to_native(type, value, constraints) do
+      {:ok, native} -> to_wire(native, storage, constraints)
+      _ -> raise ArgumentError
+    end
+  rescue
+    _ -> raise ArgumentError, "could not dump graph property to its Ash storage type"
+  end
+
+  defp to_wire(nil, _storage, _constraints), do: nil
+  defp to_wire(value, :binary, _constraints), do: encode_binary(value)
+  defp to_wire(value, :uuid, _constraints), do: UUID.load!(value)
+  defp to_wire(%Date{} = value, :date, _constraints), do: Date.to_iso8601(value)
+
+  defp to_wire(%DateTime{} = value, storage, _constraints)
+       when storage in [:utc_datetime, :utc_datetime_usec],
+       do: DateTime.to_iso8601(value)
+
+  defp to_wire(%NaiveDateTime{} = value, storage, _constraints)
+       when storage in [:naive_datetime, :naive_datetime_usec],
+       do: NaiveDateTime.to_iso8601(value)
+
+  defp to_wire(%Time{} = value, storage, _constraints) when storage in [:time, :time_usec],
+    do: Time.to_iso8601(value)
+
+  defp to_wire(%Decimal{} = value, :decimal, _constraints), do: Decimal.to_string(value)
+  defp to_wire(%Vector{} = value, :vector, _constraints), do: Vector.to_list(value)
+  defp to_wire(value, :duration, _constraints), do: apply(Duration, :to_iso8601, [value])
+
+  defp to_wire(%Range{} = value, :range, constraints) do
+    value |> Map.from_struct() |> convert_bounds(constraints, &to_wire/3)
+  end
+
+  defp to_wire(values, {:array, item_storage}, constraints) do
+    Enum.map(values, &to_wire(&1, item_storage, constraints[:items] || []))
+  end
+
+  defp to_wire(value, _storage, _constraints), do: value
 
   @doc """
   Converts a vertex to a map of resource attributes.
@@ -100,68 +132,75 @@ defmodule AshAge.Type.Cast do
 
   def vertex_to_resource_attrs(_other, _property_map, _attribute_types), do: %{}
 
-  @doc """
-  Coerces a decoded agtype scalar to its Ash attribute `type`.
-
-  Single source of truth for scalar coercion, shared by the vertex-read path
-  (`vertex_to_resource_attrs/3`) and the traversal F3 source-key path
-  (`AshAge.ManualRelationships.Traverse`). A `nil`/unknown `type` returns the
-  value verbatim (identity), so callers may pass a type map that omits a field.
-  """
+  @doc "Loads a decoded AGE property through the declared Ash type."
   @spec coerce_value(term(), atom() | module() | tuple() | nil) :: term()
-  def coerce_value(value, spec) when is_binary(value) do
+  def coerce_value(value, spec) do
     {type, constraints} = normalize_spec(spec)
 
-    # Dispatch by STORAGE class (not literal type lists) so NewType wrappers
-    # coerce exactly like the builtin they store as — the write side
-    # serializes %Date{}/%DateTime{} structurally, so the read side must be
-    # symmetric for every type whose storage is date/datetime, or a wrapped
-    # date PK silently breaks key equality (traverse F3 keyed map).
     case storage_class(type, constraints) do
-      :date -> coerce_date(value)
-      :utc_datetime -> coerce_datetime(value)
-      :naive_datetime -> coerce_naive_datetime(value)
-      :binary -> coerce_binary(value)
-      _ -> value
+      nil -> value
+      storage -> load(type, value, constraints, storage)
     end
   end
 
-  def coerce_value(value, _spec), do: value
+  defp load(type, value, constraints, storage) do
+    native = from_wire(value, storage, constraints)
 
-  # Tag-gated decode. Untagged binary-storage values (legacy/pre-tag or
-  # externally written) are returned verbatim — READ-ONLY grace: as of S7 the
-  # match paths (filter/PK/traverse/edge) send the tagged form, so untagged
-  # rows are readable but not matchable through Ash. Never guess-decode a
-  # string that merely looks like base64.
-  defp coerce_binary(@binary_tag <> encoded = original) do
+    case Ash.Type.cast_stored(type, native, constraints) do
+      {:ok, casted} -> casted
+      _ -> raise ArgumentError
+    end
+  rescue
+    _ -> raise ArgumentError, "could not load graph property from its Ash storage type"
+  end
+
+  defp from_wire(nil, _storage, _constraints), do: nil
+
+  defp from_wire(@binary_tag <> encoded = original, :binary, _constraints) do
     case Base.decode64(encoded) do
       {:ok, decoded} -> decoded
-      # A tagged value that fails to decode is corrupt/unexpected; return it
-      # as stored rather than crash the read path.
       :error -> original
     end
   end
 
-  defp coerce_binary(value), do: value
+  defp from_wire(value, :uuid, _constraints), do: UUID.dump!(value)
+  defp from_wire(value, :date, _constraints) when is_binary(value), do: Date.from_iso8601!(value)
 
-  defp coerce_date(value) do
-    case Date.from_iso8601(value) do
-      {:ok, date} -> date
-      _ -> value
-    end
+  defp from_wire(value, storage, _constraints)
+       when is_binary(value) and storage in [:utc_datetime, :utc_datetime_usec] do
+    {:ok, datetime, _offset} = DateTime.from_iso8601(value)
+    datetime
   end
 
-  defp coerce_datetime(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, dt, _offset} -> dt
-      _ -> value
-    end
+  defp from_wire(value, storage, _constraints)
+       when is_binary(value) and storage in [:naive_datetime, :naive_datetime_usec],
+       do: NaiveDateTime.from_iso8601!(value)
+
+  defp from_wire(value, storage, _constraints)
+       when is_binary(value) and storage in [:time, :time_usec],
+       do: Time.from_iso8601!(value)
+
+  defp from_wire(value, :decimal, _constraints) when is_binary(value), do: Decimal.new(value)
+
+  defp from_wire(value, :range, constraints) when is_map(value),
+    do: convert_bounds(value, constraints, &from_wire/3)
+
+  defp from_wire(values, {:array, item_storage}, constraints) do
+    Enum.map(values, &from_wire(&1, item_storage, constraints[:items] || []))
   end
 
-  defp coerce_naive_datetime(value) do
-    case NaiveDateTime.from_iso8601(value) do
-      {:ok, ndt} -> ndt
-      _ -> value
-    end
+  defp from_wire(value, _storage, _constraints), do: value
+
+  defp convert_bounds(value, constraints, convert) do
+    inner = constraints[:inner_constraints] || []
+    storage = storage_class(constraints[:inner_type], inner)
+
+    Map.new(value, fn {key, bound} ->
+      if key in [:lower, :upper, "lower", "upper"] do
+        {key, convert.(bound, storage, inner)}
+      else
+        {key, bound}
+      end
+    end)
   end
 end
