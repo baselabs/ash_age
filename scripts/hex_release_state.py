@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-FileCopyrightText: 2025-2026 BaseLabs Holdings LLC
 # SPDX-License-Identifier: MIT
 
 """Release state of one Hex.pm version, read anonymously (no key, no project code).

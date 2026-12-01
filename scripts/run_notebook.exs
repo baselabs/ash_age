@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-FileCopyrightText: 2025-2026 BaseLabs Holdings LLC
 # SPDX-License-Identifier: MIT
 
 # Executes a Livebook .livemd notebook headless, cell by cell, against a live

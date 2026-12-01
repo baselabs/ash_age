@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-FileCopyrightText: 2025-2026 BaseLabs Holdings LLC
 # SPDX-License-Identifier: MIT
 
 defmodule AshAge.Errors.UnsupportedFilter do
