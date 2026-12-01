@@ -14,6 +14,9 @@ defmodule AshAge.MixProject do
       elixir: "~> 1.17",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
+      # Spark records DSL source locations only with debug info, which mix test
+      # turns off for test files by default.
+      test_elixirc_options: [debug_info: true],
       consolidate_protocols: Mix.env() != :test,
       deps: deps(),
       package: package(),
