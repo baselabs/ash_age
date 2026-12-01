@@ -3,7 +3,7 @@
 
 defmodule AshAge.Integration.RlsIsolationTest do
   @moduledoc """
-  Live RLS tripwires. RLS applies only to non-superuser roles, so each test SET
+  Live RLS enforcement tests. RLS applies only to non-superuser roles, so each test SET
   LOCAL ROLEs to a throwaway role inside the tenant-GUC transaction (the test
   connection is the superuser owner). Proves: cross-tenant READ denied,
   update/delete TARGETING denied, INSERT bypass characterized (AGE fact — the
@@ -73,7 +73,6 @@ defmodule AshAge.Integration.RlsIsolationTest do
     end)
   end
 
-  # Case A — the PUBLIC AshAge.with_tenant_rls/4 live (deferred from Task 7).
   # Proves the public wrapper actually gates a raw read under RLS on the SAME
   # pinned connection as the SET LOCAL ROLE. The wrapper opens its OWN
   # repo.transaction; running it inside an outer TestRepo.transaction that first

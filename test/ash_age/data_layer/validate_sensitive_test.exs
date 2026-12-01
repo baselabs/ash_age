@@ -42,7 +42,7 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert Info.sensitive(AshAge.DataLayer.ValidateSensitiveTest.Good) == [:ssn, :derived]
   end
 
-  test "R1: an unknown attribute name in sensitive fails compilation" do
+  test "rejects an unknown sensitive attribute name" do
     error =
       assert_dsl_error %Spark.Error.DslError{} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.Typo do
@@ -66,9 +66,10 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
 
     assert error.message =~ "ssnn"
     assert error.message =~ "not a declared attribute"
+    assert :erl_anno.line(error.location) > 0
   end
 
-  test "R2: a plaintext (non-binary-storage, non-skipped) sensitive attribute fails" do
+  test "rejects a stored plaintext attribute declared sensitive" do
     error =
       assert_dsl_error %Spark.Error.DslError{} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.Plain do
@@ -94,10 +95,9 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert error.message =~ "binary-storage-typed or listed in `skip`"
   end
 
-  test "R2: an {:array, :binary} sensitive attribute fails (arrays are not binary storage)" do
+  test "rejects a sensitive attribute stored as an array of binaries" do
     # binary_storage?({:array, :binary}) is deliberately false (elements are
-    # never tagged; the JSON substrate cannot hold raw bytes in lists) — R2 must
-    # reject a sensitive array-of-binary rather than let it store untagged.
+    # never tagged; JSON cannot hold raw bytes in lists) and must reject a sensitive array-of-binary rather than let it store untagged.
     error =
       assert_dsl_error %Spark.Error.DslError{} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.ArrayBin do
@@ -123,13 +123,8 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert error.message =~ "binary-storage-typed or listed in `skip`"
   end
 
-  test "R3: the multitenancy discriminator cannot be sensitive" do
-    # tenant_id is deliberately :string — a :binary discriminator would ALSO trip
-    # ValidateMultitenancyAttr's binary-discriminator rule (Task 11), and
-    # assert_dsl_error returns the FIRST matching error in verifier order, which
-    # would be the wrong one. The path pin below is belt-and-braces for the same
-    # reason. R3 runs before R2 in the verifier's with-chain, so a :string
-    # sensitive discriminator still fails on R3, not R2.
+  test "rejects a sensitive multitenancy discriminator" do
+    # A string discriminator isolates the sensitivity error from the binary-type rule.
     error =
       assert_dsl_error %Spark.Error.DslError{path: [:age, :sensitive]} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.TenantSens do
@@ -160,7 +155,7 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert error.message =~ "plaintext selector by design"
   end
 
-  test "R4: an edge property named after a sensitive attribute requires binary-typed arguments" do
+  test "an edge property named after a sensitive attribute requires binary-typed arguments" do
     error =
       assert_dsl_error %Spark.Error.DslError{} do
         defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.EdgeLeak do
@@ -204,9 +199,11 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert error.message =~ "binary-storage-typed declared action argument"
     # names the offending action so a multi-action resource is debuggable
     assert error.message =~ "action :create"
+    assert error.path == [:actions, :create, :create, :argument, :ssn]
+    assert :erl_anno.line(error.location) > 0
   end
 
-  test "R4 passes when the same-named argument is binary-typed" do
+  test "accepts a sensitive edge property with a binary-typed argument" do
     refute_dsl_errors do
       defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.EdgeOk do
         use Ash.Resource,
@@ -248,12 +245,9 @@ defmodule AshAge.DataLayer.ValidateSensitiveTest do
     assert Info.sensitive(AshAge.DataLayer.ValidateSensitiveTest.EdgeOk) == [:ssn]
   end
 
-  # R4 boundary: with NO declared same-named argument, the verifier passes by
-  # design — a compile-time check cannot see runtime-injected (set_argument)
-  # values. The runtime half of R4 lives in AshAge.Changes.CreateEdge
-  # (edge_properties/2 fails closed on a sensitive key without a binary-storage
-  # declared argument) — landed as the next task in this slice.
-  test "R4 boundary: edge property naming a sensitive attr with zero declared args compiles" do
+  # Actions may omit the argument. The change still checks its declared type
+  # if a value is injected at runtime.
+  test "accepts a sensitive edge property with no same-named argument" do
     refute_dsl_errors do
       defmodule Elixir.AshAge.DataLayer.ValidateSensitiveTest.EdgeNoArgs do
         use Ash.Resource,

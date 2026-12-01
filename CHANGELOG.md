@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Point graph, label, stored-property, tenant, and sensitivity diagnostics at their declarations.
+- Describe request-key admission and response replay in the graph write and webhook guides.
+
 - Diagnose non-repo modules and malformed RLS setting names at the resource declaration.
 
 - Reject unknown or invalid traversal and tenant provisioning options, with declaration locations

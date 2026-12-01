@@ -3,19 +3,14 @@
 
 defmodule AshAge.Telemetry do
   @moduledoc false
-  # Value-free span wrapper for ash_age data-layer operations. Owns the metadata
-  # allowlist — the single enforcement point for the R7 invariant "no row-level
-  # or tenant-derived value in telemetry". A call site that tries to emit an
-  # off-allowlist key (e.g. a tenant-derived `graph`) fails loudly here rather
-  # than silently shipping tenant identity into span metadata. Level 0: imports
-  # nothing project-internal.
+  # The metadata allowlist excludes row values and tenant-derived identifiers.
 
   @allowed_meta_keys ~w(resource multitenancy tenant? stale? properties?
                         direction row_count batch_size group_count
                         destination_count depth result rls? atomic?
                         aggregate_count)a
 
-  @doc "The permitted `:start`/`:stop` metadata keys (the R7 allowlist guard)."
+  @doc "The permitted `:start` and `:stop` metadata keys."
   @spec allowed_meta_keys() :: [atom()]
   def allowed_meta_keys, do: @allowed_meta_keys
 
@@ -46,7 +41,7 @@ defmodule AshAge.Telemetry do
       bad ->
         raise ArgumentError,
               "telemetry metadata keys #{inspect(bad)} are not in the value-free allowlist " <>
-                "#{inspect(@allowed_meta_keys)} (R7: no row-level or tenant-derived value)"
+                "#{inspect(@allowed_meta_keys)} (excludes row and tenant-derived values)"
     end
   end
 end

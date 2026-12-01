@@ -3,14 +3,8 @@
 
 defmodule AshAge.Integration.TraverseTest do
   @moduledoc """
-  Live-AGE correctness + SECURITY proof surface for
-  `AshAge.ManualRelationships.Traverse`: multi-hop reach, multi-path dedup, all
-  three directions, composite + UUID source PK key-equality, binary-PK `$ids`
-  encoding + F3 keyed-map round-trip (S7), nested-load-through-traversal
-  in-tenant, the two cross-tenant tripwires (`:context` + `:attribute`),
-  the `row_count` pre-dedup fan-out telemetry signal, and the two fail-closed
-  blank-tenant paths. Edges are seeded via the library's own `cypher_query/3`
-  seam (S5 dogfoods parameterized Cypher).
+  Covers bounded traversal, direction, deduplication, typed primary keys, nested
+  loads, and tenant isolation for both context and attribute multitenancy.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -164,7 +158,7 @@ defmodule AshAge.Integration.TraverseTest do
     end
   end
 
-  # --- :context resource: nested-load in-tenant + cross-tenant tripwire + fail-closed ---
+  # Context multitenancy with nested loads.
 
   defmodule CtxNode do
     use Ash.Resource,
@@ -202,7 +196,7 @@ defmodule AshAge.Integration.TraverseTest do
     end
   end
 
-  # --- :attribute resource: cross-tenant tripwire (test 8) + fail-closed (test 11) ---
+  # Attribute multitenancy with a predicate on each path node.
 
   defmodule TNode do
     use Ash.Resource,
@@ -418,9 +412,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 1 — multi-hop reach (max_depth bound)
-  # ===================================================================
   test "multi-hop reach: max_depth 2 reaches {b,c}, max_depth 1 reaches {b}" do
     with_graph(
       "itest_s5_traverse",
@@ -443,9 +434,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 2 — multi-path dedup (diamond)
-  # ===================================================================
   test "multi-path dedup: d reachable via a->b->d and a->c->d appears exactly once" do
     with_graph(
       "itest_s5_traverse",
@@ -471,10 +459,7 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 3 — directions (:outgoing, :incoming, :both)
-  # ===================================================================
-  test "directions: outgoing/incoming/both resolve per the S4-pinned contract" do
+  test "outgoing, incoming, and undirected traversal follow the declared direction" do
     with_graph(
       "itest_s5_traverse",
       fn ->
@@ -511,9 +496,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 4 — composite PK (sid.pk1 / sid.pk2)
-  # ===================================================================
   test "composite PK: traversal keyed on (org_id, node_id) associates the right source" do
     with_graph(
       "itest_s5_composite",
@@ -549,9 +531,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 5 — UUID source-PK key-equality (F3 key branch)
-  # ===================================================================
   test "UUID source PK: loading multiple records associates each to its own descendants" do
     with_graph(
       "itest_s5_traverse",
@@ -576,9 +555,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 6 — nested-load-through-traversal, in-tenant (:context)
-  # ===================================================================
   test "nested load through traversal resolves the nested attr in the tenant's graph" do
     provision_ctx()
     graph_a = AshAge.tenant_graph(CtxNode, @tenant_a)
@@ -591,10 +567,7 @@ defmodule AshAge.Integration.TraverseTest do
     assert loaded.descendants |> Enum.map(& &1.name) == ["b"]
   end
 
-  # ===================================================================
-  # Test 7 — cross-tenant tripwire, :context (physical graph isolation)
-  # ===================================================================
-  test "cross-tenant tripwire (:context): tenant A's traversal never returns B's nodes" do
+  test "context multitenancy restricts traversal to the current tenant graph" do
     provision_ctx()
     graph_a = AshAge.tenant_graph(CtxNode, @tenant_a)
     graph_b = AshAge.tenant_graph(CtxNode, @tenant_b)
@@ -604,9 +577,7 @@ defmodule AshAge.Integration.TraverseTest do
     link(graph_a, "CtxNode", a.id, a_child.id)
 
     # Tenant B's nodes live in a physically separate graph, wired as a real
-    # 2-node path (b -> b2) so the isolation proof is non-vacuous: B genuinely
-    # has traversable data that A's traversal must never surface.
-    b = create!(CtxNode, %{name: "b_secret"}, tenant: @tenant_b)
+    # Give the other tenant a reachable neighbor to check graph isolation.
     b2 = create!(CtxNode, %{name: "b_secret2"}, tenant: @tenant_b)
     link(graph_b, "CtxNode", b.id, b2.id)
 
@@ -617,10 +588,7 @@ defmodule AshAge.Integration.TraverseTest do
     refute Enum.any?(names, &String.starts_with?(&1, "b_secret"))
   end
 
-  # ===================================================================
-  # Test 8 — cross-tenant tripwire, :attribute (per-hop node scoping)
-  # ===================================================================
-  test "cross-tenant tripwire (:attribute): an out-of-band cross-tenant edge is not traversable" do
+  test "attribute multitenancy excludes paths that cross a tenant boundary" do
     with_graph(
       "itest_s5_attr",
       fn ->
@@ -650,11 +618,6 @@ defmodule AshAge.Integration.TraverseTest do
           )
 
         {:ok, [loaded]} = Ash.load([a], :reachable, tenant: @org_a)
-
-        # Per-hop scoping must exclude BOTH m (wrong tenant) AND c (same tenant
-        # but reachable only THROUGH m). This assertion must hold identically
-        # under the ALL(nodes(p)) path AND the P-S5b=NO UNION fallback — it is
-        # the fail-closed guarantee, not an implementation detail.
         assert loaded.reachable == []
       end,
       vlabels: ["TNode"],
@@ -662,9 +625,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 9 — row_count fan-out signal (pre-dedup > post-dedup)
-  # ===================================================================
   test "row_count fan-out: diamond makes pre-dedup row_count exceed destination_count" do
     handler = "traverse-fanout-#{inspect(make_ref())}"
     parent = self()
@@ -708,9 +668,6 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 10 — fail-closed blank tenant, :context
-  # ===================================================================
   test "fail-closed (:context): a blank tenant NEVER returns traversal results" do
     provision_ctx()
     graph_a = AshAge.tenant_graph(CtxNode, @tenant_a)
@@ -742,9 +699,6 @@ defmodule AshAge.Integration.TraverseTest do
     assert Enum.any?(errors, &match?(%TenantRequired{resource: CtxNode}, &1))
   end
 
-  # ===================================================================
-  # Test 11 — fail-closed blank tenant, :attribute
-  # ===================================================================
   test "fail-closed (:attribute): a blank tenant NEVER returns unscoped/cross-tenant data" do
     with_graph(
       "itest_s5_attr",
@@ -787,14 +741,8 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 12 — :attribute POSITIVE control (builder UNION-ALL actually reaches)
-  # ===================================================================
-  # Test 8's cross-tenant tripwire asserts `reachable == []`; on its own that
-  # cannot distinguish working per-node scoping from a wholly broken :attribute
-  # path. This positive control proves the builder-emitted UNION-ALL query DOES
-  # reach in-tenant nodes at every depth, so test 8's `[]` is a genuine exclusion.
-  test ":attribute in-tenant traversal reaches every node at depth (builder positive control)" do
+  # A successful in-tenant query also verifies that the traversal can return rows.
+  test "attribute multitenancy reaches in-tenant nodes at each depth" do
     with_graph(
       "itest_s5_attr",
       fn ->
@@ -813,15 +761,7 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # ===================================================================
-  # Test 13 — mixed strategies: :attribute SOURCE scopes a non-tenant DEST
-  # ===================================================================
-  # SOURCE (SNode) is :attribute; DEST (GNode) is NOT multitenant but carries a
-  # plain `org_id` discriminator. Before the fix, resolve_tenant keyed on dest
-  # alone, so this ran UNSCOPED and returned g2 (the other tenant's row). After
-  # the fix, per-hop scoping fires off the SOURCE strategy: g1 (same discriminator
-  # as tenant A) is returned, g2 is excluded. Non-vacuous both ways — g1 present
-  # (proves the query reaches) AND g2 absent (proves the scope fires).
+  # The destination carries the same discriminator property without declaring multitenancy.
   test "mixed strategies: an :attribute source scopes a non-:attribute destination" do
     with_graph(
       "itest_s5_mixed",
@@ -856,7 +796,7 @@ defmodule AshAge.Integration.TraverseTest do
     )
   end
 
-  # --- binary-PK resource: S7 `$ids` encoding (tagged stored form must match) ---
+  # A binary primary key must match the tagged stored value.
 
   defmodule BinNode do
     use Ash.Resource,
@@ -902,10 +842,7 @@ defmodule AshAge.Integration.TraverseTest do
     end
   end
 
-  # ===================================================================
-  # Test 14 — binary source PK: `$ids` carries the tagged stored form
-  # ===================================================================
-  test "traversal from a binary-PK source returns the F3 keyed map (S7 $ids encoding)" do
+  test "manual traversal results are keyed by the decoded binary primary key" do
     a = <<0, 255, 10>>
     b = <<0, 255, 11>>
 
@@ -973,11 +910,7 @@ defmodule AshAge.Integration.TraverseTest do
     end
   end
 
-  # ===================================================================
-  # Test 15: a NewType-over-:date source PK is coerced by storage class, so the
-  # keyed map is keyed by %Date{} and matches the record key.
-  # ===================================================================
-  test "traversal from a NewType-date PK source returns the F3 keyed map" do
+  test "manual traversal results are keyed by the decoded NewType date primary key" do
     a = ~D[2026-01-01]
     b = ~D[2026-01-02]
 

@@ -8,6 +8,7 @@ defmodule AshAge.DataLayer.Transformers.PersistAttributes do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.Migration
+  alias Spark.Dsl.Entity
   alias Spark.Dsl.Transformer
   alias Spark.Error.DslError
 
@@ -17,25 +18,29 @@ defmodule AshAge.DataLayer.Transformers.PersistAttributes do
     attributes = ResourceInfo.attributes(dsl)
     skip = Transformer.get_option(dsl, [:age], :skip, [])
 
-    properties =
+    stored =
       attributes
       |> Enum.reject(&(&1.name in skip))
-      |> Map.new(&{&1.name, to_string(&1.source || &1.name)})
+      |> Enum.map(&{&1, to_string(&1.source || &1.name)})
 
-    if valid_properties?(properties) do
-      {:ok, persist(dsl, attributes, properties)}
-    else
-      {:error,
-       DslError.exception(
-         path: [:attributes],
-         message: "Stored attributes must have unique, valid AGE property names"
-       )}
+    counts = Enum.frequencies_by(stored, &elem(&1, 1))
+
+    case Enum.find(stored, fn {_attr, name} ->
+           not Migration.identifier?(name) or Map.fetch!(counts, name) > 1
+         end) do
+      nil ->
+        properties = Map.new(stored, fn {attr, property} -> {attr.name, property} end)
+        {:ok, persist(dsl, attributes, properties)}
+
+      {attr, _property} ->
+        {:error,
+         DslError.exception(
+           module: Transformer.get_persisted(dsl, :module),
+           path: [:attributes, attr.name],
+           location: Entity.anno(attr),
+           message: "Stored attributes must have unique, valid AGE property names"
+         )}
     end
-  end
-
-  defp valid_properties?(properties) do
-    names = Map.values(properties)
-    Enum.all?(names, &Migration.identifier?/1) and names == Enum.uniq(names)
   end
 
   defp persist(dsl, attributes, properties) do

@@ -71,7 +71,7 @@ defmodule AshAge.Integration.DataLayerRoundtripTest do
     )
   end
 
-  test "raw bytes nested in a :map attribute fail closed with NO byte leak (S7)" do
+  test "raw bytes nested in a map are rejected without exposing the bytes" do
     secret = <<0, 255, 42, 128>>
 
     with_graph(

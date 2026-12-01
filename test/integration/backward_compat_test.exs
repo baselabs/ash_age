@@ -3,15 +3,9 @@
 
 defmodule AshAge.Integration.BackwardCompatTest do
   @moduledoc """
-  A resource with no `multitenancy` block must behave byte-identically to
-  pre-S3: writes target `Info.graph/1`, `set_tenant/3` never fires, and CRUD is
-  unchanged. Release-gating per spec §2.3.
-
-  S7 rescope: `sensitive` is runtime-inert, so the changed compat surface is
-  BINARY-storage attributes, not sensitive-marked resources. Control 1 pins the
-  no-change side (non-binary params stay raw, no `$age64$` tag); control 2
-  characterizes the conscious C1 capability trade (untagged externally-written
-  binary rows: readable verbatim, unmatchable through Ash filters).
+  Resources without multitenancy read and write their configured graph. Untagged
+  binary properties written externally remain readable, while binary filters
+  match the tagged representation.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -90,17 +84,13 @@ defmodule AshAge.Integration.BackwardCompatTest do
     )
   end
 
-  test "destroy of an absent row returns StaleRecord (S3 0-row semantics, reaches plain resources)" do
+  test "destroying an absent row returns StaleRecord without multitenancy" do
     with_graph(
       "itest_s3_plain",
       fn ->
         {:ok, p} = Plain |> Ash.Changeset.for_create(:create, %{name: "x"}) |> Ash.create()
         :ok = p |> Ash.Changeset.for_destroy(:destroy, %{}) |> Ash.destroy()
 
-        # Second destroy of the same (now-absent) row matches 0 rows. Pre-S3 this
-        # returned :ok unconditionally; S3 returns StaleRecord — the Ash contract
-        # signal for a record-based mutation that matched nothing (what the
-        # reference ETS data layer and Ash core do). Documented in CHANGELOG.
         assert {:error, err} = p |> Ash.Changeset.for_destroy(:destroy, %{}) |> Ash.destroy()
 
         assert Enum.any?(
@@ -113,11 +103,7 @@ defmodule AshAge.Integration.BackwardCompatTest do
     )
   end
 
-  # S7 compat control 1: non-binary attributes produce raw (unencoded) filter
-  # params — asserted at the translator seam, the same unit seam filter_test
-  # uses, so the claim is byte-level, not inferred. Goes red if the filter ever
-  # starts tagging string params.
-  test "S7: string filter params carry no $age64$ tag" do
+  test "string filter parameters remain untagged" do
     {:ok, query, clause} =
       Filter.translate(
         %Eq{
@@ -131,12 +117,6 @@ defmodule AshAge.Integration.BackwardCompatTest do
     assert query.params == %{"param1" => "x"}
   end
 
-  # S7 compat control 2 (the C1 capability trade, characterized): an untagged
-  # binary value written OUTSIDE ash_age is READABLE (verbatim grace in
-  # Cast.coerce_value/2) but NOT matchable through Ash filters — the match
-  # param is the tagged form. If a future change adds dual-match
-  # ($tagged OR $raw), the final assertion goes red and forces that decision
-  # to be re-made consciously.
   defmodule LegacyBlob do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -160,7 +140,7 @@ defmodule AshAge.Integration.BackwardCompatTest do
     end
   end
 
-  test "S7: externally-written untagged binary rows are read-only grace — readable, not matchable" do
+  test "externally written untagged binary values can be loaded but cannot be matched" do
     legacy_value = "not-tagged-utf8-safe"
 
     with_graph(

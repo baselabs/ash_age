@@ -106,7 +106,7 @@ defmodule AshAge.NeverInterpolateTest do
   end
 
   # AGENTS.md rule 2: MERGE has catastrophic performance bugs in AGE and is
-  # banned from every emitted statement. Invariant tripwire: every pure Cypher
+  # banned from every emitted statement. Every pure Cypher
   # builder must emit CREATE/MATCH/SET/DELETE, never MERGE.
   test "no pure builder ever emits MERGE" do
     defmodule M do

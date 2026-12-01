@@ -15,7 +15,7 @@ defmodule AshAge.Integration.AtomicValidationTest do
       data_layer: AshAge.DataLayer
 
     age do
-      graph :itest_closeout_b1_e2e
+      graph :itest_atomic_checks
       repo AshAge.TestRepo
       label :ValidatedCounter
     end
@@ -44,7 +44,7 @@ defmodule AshAge.Integration.AtomicValidationTest do
   end
 
   test "an invalid value is rejected and the stored value is unchanged" do
-    with_graph(:itest_closeout_b1_e2e, fn ->
+    with_graph(:itest_atomic_checks, fn ->
       {:ok, c} = Ash.create(ValidatedCounter, %{count: 5})
 
       result = c |> Ash.Changeset.for_update(:update, %{count: -1}) |> Ash.update()
@@ -55,7 +55,7 @@ defmodule AshAge.Integration.AtomicValidationTest do
   end
 
   test "a valid value passes validation and is written" do
-    with_graph(:itest_closeout_b1_e2e, fn ->
+    with_graph(:itest_atomic_checks, fn ->
       {:ok, c} = Ash.create(ValidatedCounter, %{count: 5})
 
       assert {:ok, updated} = c |> Ash.Changeset.for_update(:update, %{count: 7}) |> Ash.update()
@@ -64,7 +64,7 @@ defmodule AshAge.Integration.AtomicValidationTest do
   end
 
   test "a potentially nil expression cannot overwrite a required property" do
-    with_graph(:itest_closeout_b1_e2e, fn ->
+    with_graph(:itest_atomic_checks, fn ->
       counter = Ash.create!(ValidatedCounter, %{count: 5})
       optional_count = ResourceInfo.attribute(ValidatedCounter, :optional_count)
 

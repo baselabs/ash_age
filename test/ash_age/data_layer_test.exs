@@ -297,7 +297,7 @@ defmodule AshAge.DataLayerTest do
       assert :ok = AshAge.DataLayer.encode_check(%{"name" => "x", "meta" => %{"k" => "v"}})
     end
 
-    test "a poisoned row in a bulk batch yields the offending attr name (bulk gate seam)" do
+    test "a bulk write reports the attribute that could not be serialized" do
       clean = {:cs1, %{"name" => "ok"}}
       poisoned = {:cs2, %{"name" => "x", "meta" => %{"blob" => <<0, 255, 9>>}}}
 
@@ -371,10 +371,7 @@ defmodule AshAge.DataLayerTest do
 
   describe "run_query/2 fails closed on an untranslatable expression (no silent drop)" do
     test "an expression Ash's build gate never sees is rejected, not silently dropped" do
-      # build_where's catch-all used to DROP an untranslatable query.expression,
-      # broadening the read (audit finding: the update path eagerly fails closed
-      # via scope_to_filter; the read path must too). Ash.Filter.Ago is not an
-      # operator this layer can ever translate.
+      # An unsupported filter must fail before a read can return unfiltered rows.
       query = %Query{
         resource: NoRlsResource,
         graph: :data_layer_no_rls,

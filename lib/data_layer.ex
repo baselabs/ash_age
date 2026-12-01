@@ -243,9 +243,7 @@ defmodule AshAge.DataLayer do
   # Ash.Error.Query.UnsortableField at query build.
   def can?(_, {:sort, :binary}), do: false
   def can?(_, {:sort, _}), do: true
-  # Operator support is advertised via {:filter_expr, struct} below — Ash core
-  # never queries {:filter_operator, _} (verified against ash 3.33 and 3.36),
-  # so the historical filter_operator clauses were vestigial and are removed.
+  # Ash checks filter capability against the expression struct.
   def can?(_, {:filter_expr, %Ash.Query.Operator.Eq{}}), do: true
   def can?(_, {:filter_expr, %Ash.Query.Operator.NotEq{}}), do: true
   def can?(_, {:filter_expr, %Ash.Query.Operator.In{}}), do: true

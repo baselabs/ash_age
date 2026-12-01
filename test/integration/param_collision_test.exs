@@ -3,7 +3,7 @@
 
 defmodule AshAge.Integration.ParamCollisionTest do
   @moduledoc """
-  Tripwire for the `param<N>` attribute-name collision (cross-vendor finding).
+  Checks that parameter names do not collide with stored property names.
 
   SET-attribute params use `$<attr>`; filter/PK/tenant scoping params use
   `$param<N>`. Without reservation, an attribute literally named `param<N>`

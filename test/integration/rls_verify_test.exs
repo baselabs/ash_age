@@ -144,7 +144,7 @@ defmodule AshAge.Integration.RlsVerifyTest do
   # It also PINS the raise to the RLS-drift branch specifically (via the captured
   # `✗ ...RLS policy` line) so a future config change that makes a SIBLING check
   # (repo/extension/search_path) fail can't silently masquerade as this proof.
-  test "run/1 RAISES on RLS drift specifically — pinned to the drift branch, not any failure" do
+  test "verification reports the missing RLS policy and raises Mix.Error" do
     # `@graph`'s label table has no policy here (no with_graph seeding), so check_rls
     # reports drift → the failure branch. `Mix.Ecto.parse_repo([])` resolves
     # AshAge.TestRepo from :ecto_repos, so no --repo flag is needed. Route shell

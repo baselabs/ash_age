@@ -8,6 +8,8 @@ defmodule AshAge.DataLayer.Transformers.ValidateLabelFormat do
 
   use Spark.Dsl.Transformer
 
+  alias AshAge.Migration
+  alias Spark.Dsl.Extension
   alias Spark.Dsl.Transformer, as: Tx
   alias Spark.Error.DslError
 
@@ -19,22 +21,18 @@ defmodule AshAge.DataLayer.Transformers.ValidateLabelFormat do
   def transform(dsl_state) do
     label = Tx.get_option(dsl_state, [:age], :label)
 
-    if label do
-      label_str = to_string(label)
-
-      if AshAge.Migration.identifier?(label_str) do
-        {:ok, dsl_state}
-      else
-        {:error,
-         DslError.exception(
-           path: [:age, :label],
-           message:
-             "Invalid label #{inspect(label)}. " <>
-               "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
-         )}
-      end
-    else
+    if is_nil(label) or Migration.identifier?(label) do
       {:ok, dsl_state}
+    else
+      {:error,
+       DslError.exception(
+         module: Tx.get_persisted(dsl_state, :module),
+         path: [:age, :label],
+         location: Extension.get_opt_anno(dsl_state, [:age], :label),
+         message:
+           "Invalid label #{inspect(label)}. " <>
+             "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
+       )}
     end
   end
 end

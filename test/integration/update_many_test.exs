@@ -32,10 +32,6 @@ defmodule AshAge.Integration.UpdateManyTest do
     end
   end
 
-  # :attribute multitenant single-attr-PK resource — for the cross-tenant
-  # duplicate-PK tripwire (AGE has no PK uniqueness; a duplicate-PK row in B's
-  # tenant must be untouched by an A-tenant batch, proving the tenant
-  # discriminator is in the synthesized WHERE).
   defmodule TenantWidget do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -57,12 +53,7 @@ defmodule AshAge.Integration.UpdateManyTest do
     def parse_tenant("org_" <> id), do: String.to_integer(id)
 
     attributes do
-      # `org_id` is the multitenancy discriminator but NOT part of the PK. This
-      # is what makes the cross-tenant tripwire below NON-VACUOUS: the PK scope
-      # is `n.`id` IN $pks`, which matches a B-tenant vertex sharing A's `id`, so
-      # ONLY scope_to_tenant's `n.`org_id` = $tenant` can exclude it. (If org_id
-      # were a PK field, the composite-PK scope would exclude B on its own and
-      # the test would pass with scope_to_tenant deleted — a vacuous tripwire.)
+      # A primary key shared across tenants requires an independent tenant predicate.
       uuid_primary_key :id
       attribute :org_id, :integer, allow_nil?: false, public?: true
       attribute :count, :integer, allow_nil?: false, public?: true

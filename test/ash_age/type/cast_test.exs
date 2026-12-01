@@ -126,7 +126,7 @@ defmodule AshAge.Type.CastTest do
       assert attrs.b == raw
     end
 
-    test "round-trips through encode_binary/1 (the write-side seam)" do
+    test "round-trips through encode_binary/1" do
       raw = <<7, 8, 9, 255, 0>>
 
       attrs =
@@ -244,7 +244,7 @@ defmodule AshAge.Type.CastTest do
       assert Cast.coerce_value("2026-06-30T12:00:00", WrappedNaive) == ~N[2026-06-30 12:00:00]
     end
 
-    test "builtin aliases and modules still coerce (regression pins)" do
+    test "coerces values using built-in Ash aliases and modules" do
       assert Cast.coerce_value("2020-01-02", :date) == ~D[2020-01-02]
       assert Cast.coerce_value("2020-01-02", Ash.Type.Date) == ~D[2020-01-02]
 
@@ -269,11 +269,7 @@ defmodule AshAge.Type.CastTest do
 
   describe "constraints threading ({type, constraints} specs)" do
     defmodule ConstraintsBin do
-      # A type whose STORAGE depends on instance constraints — the class the
-      # one-predicate rule must not split across gates and encoder: pre-fix the
-      # verifiers/range gate saw constraints but every wire path was
-      # constraints-blind, so this type would verify sensitive-OK yet store
-      # untagged (fail-open w.r.t. the classification).
+      # The encoder and verifier both resolve storage using the instance constraints.
       use Ash.Type
 
       @impl true

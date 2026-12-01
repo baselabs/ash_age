@@ -3,7 +3,7 @@
 
 defmodule AshAge.Integration.SensitiveSearchTest do
   @moduledoc """
-  S7 end-to-end gate: a `sensitive` binary attribute holding deterministic
+  A `sensitive` binary attribute holding deterministic
   ciphertext is equality-searchable through Ash filters (the spec's
   "graph-side-filterable deterministic encryption" claim), with negative
   controls proving the gate can go red: a wrong ciphertext matches nothing,
@@ -14,9 +14,7 @@ defmodule AshAge.Integration.SensitiveSearchTest do
 
   require Ash.Query
 
-  # NewType wrapper over :binary — spec §6 requires at least one RESOURCE
-  # attribute (not just the Cast unit seam) to exercise the storage-type
-  # predicate through Info.attribute_types → serialize/coerce/filter end-to-end.
+  # A binary NewType uses the same storage rules as the built-in binary type.
   defmodule CipherText do
     use Ash.Type.NewType, subtype_of: :binary
   end
@@ -80,7 +78,7 @@ defmodule AshAge.Integration.SensitiveSearchTest do
         assert {:ok, both} = Patient |> Ash.Query.filter(ssn in ^[ct_a, ct_b]) |> Ash.read()
         assert both |> Enum.map(& &1.name) |> Enum.sort() == ["a", "b"]
 
-        # NEGATIVE CONTROL (tripwire): a wrong ciphertext matches NOTHING —
+        # A different ciphertext must match no rows —
         # proves the eq above does real work, not matching everything
         wrong = det_encrypt("444-44-4444")
         assert {:ok, []} = Patient |> Ash.Query.filter(ssn == ^wrong) |> Ash.read()

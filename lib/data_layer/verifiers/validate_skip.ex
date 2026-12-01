@@ -14,6 +14,7 @@ defmodule AshAge.DataLayer.Verifiers.ValidateSkip do
   """
   use Spark.Dsl.Verifier
 
+  alias Spark.Dsl.Extension
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
 
@@ -37,6 +38,7 @@ defmodule AshAge.DataLayer.Verifiers.ValidateSkip do
          DslError.exception(
            module: Verifier.get_persisted(dsl_state, :module),
            path: [:age, :skip],
+           location: Extension.get_opt_anno(dsl_state, [:age], :skip),
            message:
              "primary key attribute(s) #{inspect(bad)} must not be in `skip`: the PK " <>
                "property would never be written, so every update/destroy matches zero " <>

@@ -55,7 +55,7 @@ defmodule AshAge.Cypher.ExprTest do
       assert {:ok, "n.`val`", %{}} = Expr.translate(ref(:val), acc())
     end
 
-    test "the attribute name is validated as an identifier (injection tripwire)" do
+    test "rejects an attribute name that is not a valid identifier" do
       # A malicious attr name carrying Cypher must be rejected, not emitted raw.
       assert {:error, %UnsupportedExpression{}} =
                Expr.translate(
@@ -64,7 +64,7 @@ defmodule AshAge.Cypher.ExprTest do
                )
     end
 
-    test "a relationship-scoped ref is rejected (Non-goal: rel-scoped expr)" do
+    test "rejects a reference to an attribute on a relationship" do
       assert {:error, %UnsupportedExpression{}} =
                Expr.translate(%Ref{attribute: %{name: :name}, relationship_path: [:other]}, acc())
     end
@@ -95,7 +95,6 @@ defmodule AshAge.Cypher.ExprTest do
 
   describe "arithmetic operators" do
     test "ref + literal — the headline atomic-increment shape" do
-      # SET n.`val` = n.`val` + $p0  ← the prior unverified claim, probe-verified (C2).
       assert {:ok, frag, params} = Expr.translate(%Plus{left: ref(:val), right: 5}, acc())
       assert frag == "n.`val` + $p0"
       assert params == %{"p0" => 5}
@@ -132,7 +131,7 @@ defmodule AshAge.Cypher.ExprTest do
   end
 
   describe "positional param collision avoidance" do
-    test "a param key never collides with a name already taken (plan-review N1)" do
+    test "parameter allocation skips names that are already taken" do
       # If the caller has already used "p0" (e.g. an attr literally named :p0 — unlikely but
       # the JSON boundary silently drops one value if both an atom :p0 and string "p0" land
       # in the merged param map), the translator must allocate a free name.
@@ -157,7 +156,7 @@ defmodule AshAge.Cypher.ExprTest do
     test "eq serializes a binary-storage literal with the ref's type (tagged, not raw)" do
       # An atomic-expr equality against a binary-storage attr: the literal MUST be
       # `$age64$`-tagged to match the stored wire form, or the comparison silently
-      # never matches (cross-vendor finding). The Ref carries the attr type.
+      # never matches. The reference carries the attribute type.
       raw = <<0, 255, 1>>
 
       assert {:ok, "n.`secret` = $p0", %{"p0" => tagged}} =
@@ -202,7 +201,7 @@ defmodule AshAge.Cypher.ExprTest do
     end
 
     test "range ops on a binary-storage attr are rejected (base64 is not byte-orderable)" do
-      # S7 invariant: $age64$-tagged base64 does not preserve byte order, so a range
+      # Tagged base64 does not preserve byte order, so a range
       # comparison on the stored form silently returns wrong results.
       assert {:error, %UnsupportedExpression{}} =
                Expr.translate(%GreaterThan{left: typed_ref(:data, :binary), right: 5}, acc())
@@ -261,9 +260,8 @@ defmodule AshAge.Cypher.ExprTest do
 
     test "if with an Error then-branch (an atomic validation) is REJECTED, not null-emitted" do
       # Ash's atomic validations become `if(violation, error(...), ref(attr))`.
-      # Translating error() to null would write null on a violation + succeed
-      # (silent validation bypass + corruption — cross-vendor closeout finding
-      # B1). The translator must fail-closed so the write does not proceed.
+      # Translating error() to null would write null on a validation failure.
+      # The translator rejects the expression so the write cannot proceed.
       cond = %LessThan{left: ref(:count), right: 0}
       error_node = %Error{arguments: [:invalid, "count must be >= 0"]}
 
@@ -312,16 +310,12 @@ defmodule AshAge.Cypher.ExprTest do
 
   describe "string concat" do
     test "Basic.Concat maps to AGE's + operator (AGE uses <> for not-equal)" do
-      # Probe C8: n.nm + '-X' → "Widget-X". Ash's :<> must emit +, not <>.
       assert {:ok, "n.`name` + $p0", %{"p0" => "-X"}} =
                Expr.translate(%Concat{left: ref(:name), right: "-X"}, acc())
     end
   end
 
-  describe "rejected functions (fail-closed, plan Decision D-rev4)" do
-    # Each of these is rejected with UnsupportedExpression — never a silent drop.
-    # They are owned by named follow-ups (time-expr, rel-scoped-expr) or are
-    # mechanically forbidden (Fragment — rule 1).
+  describe "unsupported atomic expressions" do
     test "now() rejected (purity + clock-skew; owned by time-expr)" do
       assert {:error, %UnsupportedExpression{}} = Expr.translate(%Now{arguments: []}, acc())
     end

@@ -20,9 +20,9 @@ changes. They run inside the action's transaction, after the vertex write. Anyth
 that observes the action's result sees the edge write as part of it, and a rollback
 undoes the vertex and the edge together.
 
-## Exactly-once graph effects
+## Replay repeated requests
 
-An inbound handler runs as ordinary Ash code and can create or update ash_age
-resources. When a graph effect must happen exactly once, even if the same webhook
-arrives more than once, write it with the
-[exactly-once graph write pattern](idempotent-upserts.md).
+An inbound handler can create or update ash_age resources. Use a request key to
+admit the write and store its response in the same transaction. Matching retries
+replay the stored response. See
+[request admission and response replay](idempotent-upserts.md).

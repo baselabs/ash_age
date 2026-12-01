@@ -425,7 +425,7 @@ defmodule AshAge.ManualRelationships.Traverse do
   # `row_count` is the raw pre-dedup rows returned by SQL.query — a genuine
   # fan-out signal because the emitted Cypher uses no SQL DISTINCT (UNION ALL for
   # the :attribute branches); `destination_count` is the Elixir-deduped/
-  # cardinalized total (§5.4).
+  # cardinalized total.
   defp stop_meta({:ok, map}, row_count, max_depth) do
     dests = map |> Map.values() |> Enum.map(&List.wrap/1) |> List.flatten()
     %{destination_count: length(dests), row_count: row_count, depth: max_depth, result: :ok}

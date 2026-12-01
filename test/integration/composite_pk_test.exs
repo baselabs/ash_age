@@ -249,7 +249,7 @@ defmodule AshAge.Integration.CompositePkTest do
     )
   end
 
-  test "binary PK: create/read/update/destroy round-trip (S7 match-param encoding)" do
+  test "creates, reads, updates, and destroys a record with a binary primary key" do
     key = <<0, 255, 3, 128>>
 
     with_graph(

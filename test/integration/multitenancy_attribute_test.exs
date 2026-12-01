@@ -72,8 +72,7 @@ defmodule AshAge.Integration.MultitenancyAttributeTest do
     )
   end
 
-  # String-typed tenant (spec §9 requires BOTH UUID and string) — guards against
-  # type-specific serialization of the discriminator property in the graph.
+  # A string tenant uses the same discriminator scoping as a UUID tenant.
   defmodule Tag do
     use Ash.Resource,
       domain: AshAge.TestDomain,

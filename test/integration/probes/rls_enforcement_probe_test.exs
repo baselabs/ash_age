@@ -3,28 +3,8 @@
 
 defmodule AshAge.Integration.Probes.RlsEnforcementProbeTest do
   @moduledoc """
-  Feasibility probe P3 (gates the whole S6 RLS defense-in-depth slice). Answers the
-  make-or-break question AND validates S6's exact runtime primitive:
-
-    * a STORED generated column extracts the tenant as a `uuid` from `properties` via
-      `btrim(ag_catalog.agtype_access_operator(properties, '"tenant_id"'::agtype)::text, '"')::uuid`
-      — the `->>` operator isn't defined on agtype, so this is the immutable-acceptable
-      equivalent, and it yields the spec's `::uuid` discriminator type;
-    * with ENABLE + FORCE ROW LEVEL SECURITY and a policy keyed on
-      `current_setting('ash_age.tenant_id')::uuid`, a NON-SUPERUSER role sees ONLY its
-      own tenant's rows through `ag_catalog.cypher()`. The GUC and role are set with
-      `SET LOCAL` inside a transaction — S6's transaction-boundary form — so they revert
-      automatically and never leak onto the pooled connection, even on an abrupt kill.
-
-  Result recorded: P3 = YES — `cypher()` honors RLS; S6 is viable.
-
-  S6 still owns (NOT proven here): fail-closed on an empty/whitespace GUC (the `::uuid`
-  cast errors on non-uuid input — S6 must choose clean-deny vs error), and re-applying
-  the generated column + policy whenever a new (migration-declared) label table appears.
-
-  Operational: this probe performs cluster-global `CREATE ROLE`/`DROP ROLE` and must only
-  run against a throwaway AGE database. The app role MUST be non-superuser — superusers
-  bypass RLS even under FORCE. AGE also rejects graph names shorter than 3 characters.
+  Verifies that AGE Cypher honors forced PostgreSQL RLS when a non-superuser role
+  sets a tenant GUC within the transaction.
   """
   use AshAge.DataCase, async: false
   import AshAge.RlsRoleHelper
@@ -36,7 +16,7 @@ defmodule AshAge.Integration.Probes.RlsEnforcementProbeTest do
   @t1 "11111111-1111-1111-1111-111111111111"
   @t2 "22222222-2222-2222-2222-222222222222"
 
-  test "P3: cypher() honors FORCE RLS + SET LOCAL GUC under a non-superuser role" do
+  test "cypher() honors FORCE RLS + SET LOCAL GUC under a non-superuser role" do
     with_graph(
       @graph,
       fn ->

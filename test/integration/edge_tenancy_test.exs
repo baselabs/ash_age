@@ -3,21 +3,10 @@
 
 defmodule AshAge.Integration.EdgeTenancyTest do
   @moduledoc """
-  Live edge tenant-isolation tripwire for S4 — the edge analog of the S3
-  cross-tenant WRITE test. Proves a cross-tenant edge link is REJECTED under both
-  multitenancy strategies, and (independently, via a raw Cypher 0-row read) that
-  NO edge landed. The error alone is insufficient: we assert the specific
-  `InvalidRelationship` AND that no edge exists.
-
-  `:context` — physical graph isolation. `CreateEdge` resolves the write graph via
-  `write_graph/2`, which for `:context` returns the ACTING tenant's graph. A
-  destination PK that only exists in ANOTHER tenant's graph simply isn't matched by
-  the `MATCH (b) WHERE b.id = $dst` → 0 rows → `InvalidRelationship`.
-
-  `:attribute` — one shared graph, row-level discriminator. `CreateEdge`'s
-  `tenant_where/1` scopes both endpoint properties; a
-  destination owned by another org is excluded by the `b.org_id = $tenant` clause
-  → 0 rows → `InvalidRelationship`. THIS is the cross-tenant-edge tripwire.
+  Checks that edge writes respect both multitenancy strategies. Context tenancy
+  limits the write to one graph. Attribute tenancy checks each endpoint against
+  its tenant discriminator. A cross-tenant link returns InvalidRelationship and
+  leaves no stored edge.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -171,11 +160,8 @@ defmodule AshAge.Integration.EdgeTenancyTest do
   @org_a "11111111-1111-1111-1111-111111111111"
   @org_b "22222222-2222-2222-2222-222222222222"
 
-  # Graph teardown is registered at `setup_all` scope, NOT per-test — same lock-timing
-  # discipline as the S3 context test: `drop_graph` needs an ACCESS EXCLUSIVE lock the
-  # still-open per-test Sandbox owner transaction would block, so the drop must run
-  # after every per-test owner transaction is gone. Graph DDL is not rolled back by the
-  # Sandbox, so the unboxed drop is what cleans up.
+  # Drop the graphs after the test transactions release their locks. Graph DDL
+  # survives those transactions, so cleanup uses an unboxed connection.
   setup_all do
     ctx_graph_a = AshAge.tenant_graph(CtxNode, @tenant_a)
     ctx_graph_b = AshAge.tenant_graph(CtxNode, @tenant_b)
@@ -271,7 +257,7 @@ defmodule AshAge.Integration.EdgeTenancyTest do
     assert edge_count(ctx_graph_a, a2.id) == 1
   end
 
-  test ":attribute — cross-tenant edge link is rejected; no edge lands; same-tenant link succeeds (TRIPWIRE)" do
+  test "attribute multitenancy permits same-tenant edges and rejects cross-tenant edges" do
     with_graph(
       "itest_s4_edge_attr",
       fn ->

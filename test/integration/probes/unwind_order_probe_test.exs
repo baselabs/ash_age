@@ -3,11 +3,8 @@
 
 defmodule AshAge.Integration.Probes.UnwindOrderProbeTest do
   @moduledoc """
-  Probe P4a (gates S4 R3). Does `UNWIND $rows AS row CREATE (n:L) SET n.k = row.k
-  RETURN n` return rows in INPUT order? `bulk_create/3` pairs returned records to
-  input changesets by POSITION (Ash's after_action pairing), so order must hold.
-  If this flips, `bulk_create` must fall back to per-record for after_action-bearing
-  batches.
+  Verifies that UNWIND, CREATE, and RETURN preserve input order. Bulk creates
+  use this order to pair the returned vertices with their changesets.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -15,7 +12,7 @@ defmodule AshAge.Integration.Probes.UnwindOrderProbeTest do
 
   alias AshAge.Type.Agtype
 
-  test "P4a: UNWIND ... RETURN preserves input order" do
+  test "UNWIND ... RETURN preserves input order" do
     with_graph(
       "itest_probe_p4a",
       fn ->

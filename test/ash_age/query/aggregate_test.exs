@@ -8,7 +8,7 @@ defmodule AshAge.Query.AggregateTest do
 
   describe "expr/1 — field-name injection (AGENTS.md rule 3)" do
     # The field NAME is the only interpolated token in the aggregate RETURN expr.
-    # validate_identifier! is the defense — this tripwire pins it so a refactor
+    # Keep the assertion at the builder so a refactor
     # that drops validate_field! ships a red signal, not a Cypher-injection hole.
 
     test "a tampered (Cypher-smuggling) field name is rejected" do

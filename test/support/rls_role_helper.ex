@@ -3,23 +3,9 @@
 
 defmodule AshAge.RlsRoleHelper do
   @moduledoc """
-  Shared harness for the S6 RLS integration tests.
-
-  RLS applies only to a non-superuser role without `BYPASSRLS`; the test connection
-  is the superuser graph owner (which `FORCE ROW LEVEL SECURITY` still lets bypass),
-  so every RLS-enforcement assertion must run under a throwaway role via
-  `SET LOCAL ROLE`. This module owns the ONE copy of that harness — `create_role/3`
-  (grants, privilege level selectable via `:access`), `reset_role/1` (the teardown
-  `DO` block), and `in_role_txn/2` (the role-pinned transaction) — which was
-  previously duplicated character-for-character across the four RLS integration
-  tests: `rls_isolation_test`, `rls_data_layer_test`, `rls_traverse_test`, and the
-  P3 `rls_enforcement_probe_test` (only the role name, schema, and grant level
-  varied). Centralizing the teardown block removes the highest drift risk: a future
-  hardening to one copy would otherwise silently miss the others.
-
-  Like `AshAge.DataCase.with_graph/3`, the role and schema are passed through
-  `AshAge.Migration.validate_identifier!/1` before interpolation, so this reusable
-  helper never models an unchecked-interpolation pattern.
+  Integration tests use a temporary non-superuser role without BYPASSRLS to
+  exercise PostgreSQL row-level security. SET LOCAL ROLE limits the role to the
+  test transaction. Role and schema names are validated before use in SQL.
   """
   alias AshAge.DataCase
   alias AshAge.Migration
@@ -32,11 +18,8 @@ defmodule AshAge.RlsRoleHelper do
   `:access` selects the table-privilege level:
 
     * `:read_write` (default) — `SELECT, INSERT, UPDATE, DELETE` plus sequence
-      `USAGE, SELECT` (a role that also writes, e.g. the cross-tenant DELETE/INSERT
-      tripwires and the end-to-end data-layer test);
-    * `:read_only` — `SELECT` only, no sequence grants (a minimal reader, e.g. the
-      P3 enforcement probe, which seeds as the graph owner and only reads under the
-      role).
+      `USAGE, SELECT`;
+    * `:read_only` — `SELECT` only, without sequence grants.
   """
   def create_role(role, graph, opts \\ []) do
     role = Migration.validate_identifier!(role)
@@ -63,8 +46,7 @@ defmodule AshAge.RlsRoleHelper do
   defp table_privileges(:read_only), do: "SELECT"
 
   @doc """
-  Idempotently drops the throwaway role and everything it owns. The single copy of
-  the teardown `DO` block previously duplicated across the three RLS test files.
+  Idempotently drops the test role and everything it owns.
   """
   def reset_role(role) do
     role = Migration.validate_identifier!(role)

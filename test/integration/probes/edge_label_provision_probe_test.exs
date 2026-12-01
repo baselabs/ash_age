@@ -3,25 +3,14 @@
 
 defmodule AshAge.Integration.Probes.EdgeLabelProvisionProbeTest do
   @moduledoc """
-  Probe P4 (gates S4 R2). Does AGE auto-create an edge label on
-  `CREATE (a)-[:Unprovisioned]->(b)` in a graph provisioned with ONLY vertex
-  labels?
-
-  CONFIRMED (2026-07-01, live AGE, unboxed connection): YES — AGE silently
-  auto-creates the missing edge label and the CREATE succeeds with
-  `{:ok, %Postgrex.Result{num_rows: 1, ...}}`. The design's assumption that
-  elabels must be pre-provisioned (R2) is FALSE and must be relaxed: no
-  provisioning requirement exists for edge labels, and the friendly
-  missing-label error mapping planned for T4/T5 is unnecessary (there is no
-  missing-label error to map). This test pins the confirmed behavior as a
-  regression tripwire — if AGE's behavior ever changes to error instead, this
-  test will flip red and the provisioning requirement should be reinstated.
+  Verifies that creating an edge also creates its label when only the vertex
+  labels have been provisioned.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
   @moduletag :probe
 
-  test "P4: CREATE against an unprovisioned edge label auto-creates the elabel (no pre-provisioning required)" do
+  test "CREATE automatically provisions a missing edge label" do
     with_graph(
       "itest_probe_p4",
       fn ->
@@ -39,12 +28,8 @@ defmodule AshAge.Integration.Probes.EdgeLabelProvisionProbeTest do
             %{"a" => "s", "b" => "d"}
           )
 
-        # CONFIRMED: {:ok, _} — AGE auto-creates the elabel. If this ever flips
-        # to {:error, _}, AGE started enforcing pre-provisioned elabels again —
-        # reinstate the R2 provisioning contract and the friendly-error mapping.
         assert match?({:ok, %{num_rows: 1}}, result),
-               "expected AGE to auto-create the unprovisioned edge label; got #{inspect(result)}. " <>
-                 "If {:error, _}, AGE now requires pre-provisioned elabels — reinstate the R2 provisioning contract."
+               "expected AGE to create the missing edge label, got: #{inspect(result)}"
       end,
       vlabels: ["Node"]
     )

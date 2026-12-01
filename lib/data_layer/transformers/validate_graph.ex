@@ -8,6 +8,8 @@ defmodule AshAge.DataLayer.Transformers.ValidateGraph do
 
   use Spark.Dsl.Transformer
 
+  alias AshAge.Migration
+  alias Spark.Dsl.Extension
   alias Spark.Dsl.Transformer, as: Tx
   alias Spark.Error.DslError
 
@@ -16,22 +18,18 @@ defmodule AshAge.DataLayer.Transformers.ValidateGraph do
   def transform(dsl_state) do
     graph = Tx.get_option(dsl_state, [:age], :graph)
 
-    if graph do
-      graph_str = to_string(graph)
-
-      if AshAge.Migration.identifier?(graph_str) do
-        {:ok, dsl_state}
-      else
-        {:error,
-         DslError.exception(
-           path: [:age, :graph],
-           message:
-             "Invalid graph name #{inspect(graph)}. " <>
-               "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
-         )}
-      end
-    else
+    if is_nil(graph) or Migration.identifier?(graph) do
       {:ok, dsl_state}
+    else
+      {:error,
+       DslError.exception(
+         module: Tx.get_persisted(dsl_state, :module),
+         path: [:age, :graph],
+         location: Extension.get_opt_anno(dsl_state, [:age], :graph),
+         message:
+           "Invalid graph name #{inspect(graph)}. " <>
+             "Must start with a letter or underscore and contain only alphanumeric characters and underscores."
+       )}
     end
   end
 end

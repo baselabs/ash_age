@@ -21,13 +21,10 @@ defmodule AshAge.Changes.CreateEdge do
   A value set on an UNDECLARED argument has no type and is stored untagged, so
   only declared property arguments are supported.
 
-  A nil or empty `to:` argument writes NO edge and the action still succeeds
-  (the edge is optional). Make `to:` required at the call site to force one.
-  Exception: the sensitive-property guard (runtime half of ValidateSensitive
-  R4) fails the action even with an empty `to:` — the misdeclaration (a
-  classified datum handed to a plaintext/undeclared argument) exists
-  regardless of whether an edge would be written, matching the compile half's
-  declaration-level semantics.
+  A nil or empty value for the named argument leaves the action record without
+  a new edge. Declare the argument required if callers must supply a destination.
+  A value supplied for a sensitive edge property still requires a declared
+  binary-storage argument, even when the destination list is empty.
   """
   use Ash.Resource.Change
 

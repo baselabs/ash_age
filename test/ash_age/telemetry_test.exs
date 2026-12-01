@@ -42,7 +42,7 @@ defmodule AshAge.TelemetryTest do
              %{resource: __MODULE__, row_count: 3, result: :ok}
   end
 
-  test "validate! rejects a metadata key outside the allowlist (the R7 guard)" do
+  test "validate! rejects a metadata key outside the allowlist" do
     # `graph` is a tenant-derived surrogate and MUST be rejected — this is the
     # single enforcement point for the value-free contract.
     refute :graph in Telemetry.allowed_meta_keys()

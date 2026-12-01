@@ -186,6 +186,7 @@ defmodule AshAge.MultitenancyTest do
 
       assert error.message =~ "tenant_key"
       assert error.message =~ "plaintext comparator"
+      assert :erl_anno.line(error.location) > 0
     end
 
     test "rls_guc with :attribute (non-global) compiles cleanly" do

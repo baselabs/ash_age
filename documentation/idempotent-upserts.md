@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2025-2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Exactly-once graph writes with ash_onetime
+# Exactly-once request admission and response replay with ash_onetime
 
 AshAge upserts use a PostgreSQL unique index to arbitrate concurrent inserts of the same identity.
 An upsert still executes on each call and can update the stored vertex.

@@ -89,8 +89,8 @@ your real migrations.
   tenant's rows come back.
 - Most paths touch more than one resource: the source and destination of a
   traversal, both endpoints of an edge, the changeset and the stored record. Test
-  each participant with a cross-tenant tripwire plus a positive control that
-  shows the in-tenant result is non-empty, so an all-empty result cannot pass.
+  each participant for cross-tenant rejection and verify that the same operation
+  returns data within the tenant.
 - With `rls_guc`, RLS and the `:attribute` filter hide the same rows, so
   cross-tenant absence alone does not show that RLS works. Test RLS on its own
   with raw `AshAge.cypher/5` inside `AshAge.with_tenant_rls/4`, under a role
@@ -129,4 +129,4 @@ re-check it when upgrading Spark.
 
 ash_age's own suite (`test/` in the repo) uses exactly this pattern via
 `AshAge.DataCase.with_graph/3` — reading it is the fastest way to see the
-conventions applied, including RLS role-switching and cross-tenant tripwires.
+conventions applied, including RLS role-switching and cross-tenant isolation checks.

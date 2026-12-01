@@ -49,7 +49,7 @@ defmodule AshAge.Integration.AggregateTest do
     end
   end
 
-  # :attribute multitenant resource for the cross-tenant isolation tripwire (F4):
+  # Attribute multitenancy shares a graph and distinguishes rows by tenant:
   # aggregate under tenant A must count ONLY A's rows even when B has rows too.
   defmodule TenantItem do
     use Ash.Resource,
@@ -269,13 +269,13 @@ defmodule AshAge.Integration.AggregateTest do
     end)
   end
 
-  describe "cross-tenant isolation (F4 tripwire)" do
+  describe "cross-tenant isolation" do
     test ":attribute aggregate under tenant A counts ONLY A's rows" do
       with_graph(:itest_aggregate_tenant, fn ->
         org_a = "org-a"
         org_b = "org-b"
 
-        # Seed 3 rows in A, 2 rows in B (both non-zero, distinct counts — F4 anti-vacuity).
+        # Give the two tenants different nonzero counts.
         for _ <- 1..3, do: {:ok, _} = create(TenantItem, %{org_id: org_a, amount: 1}, org_a)
         for _ <- 1..2, do: {:ok, _} = create(TenantItem, %{org_id: org_b, amount: 1}, org_b)
 
@@ -306,7 +306,7 @@ defmodule AshAge.Integration.AggregateTest do
     end
   end
 
-  # Binary-storage resource for the S7 aggregate guard (M1): min/max/sum/avg over
+  # Min, max, sum, and average over
   # a binary attribute must be rejected — the stored `$age64$` base64 form is not
   # byte-order-preserving, so a comparison aggregate would silently return the
   # lexicographically-extreme base64 string (wrong value + type mismatch).
@@ -338,7 +338,7 @@ defmodule AshAge.Integration.AggregateTest do
     end
   end
 
-  describe "S7 binary-storage guard (M1 tripwire)" do
+  describe "aggregates over binary-storage attributes" do
     test "min/max/sum/avg over a binary field are rejected, not silently wrong" do
       with_graph(:itest_aggregate_blob, fn ->
         {:ok, _} = create(Blob, %{data: <<1, 2, 3>>})

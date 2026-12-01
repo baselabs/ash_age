@@ -128,7 +128,6 @@ defmodule AshAge.Changes.CreateEdgeTest do
       # Byte-identical to how the vertex path stores a binary attribute.
       assert props[:photo] == Cast.encode_binary(@raw_photo)
       assert String.starts_with?(props[:photo], "$age64$")
-      # Non-vacuity: the raw bytes are NOT stored (pre-fix behavior).
       refute props[:photo] == @raw_photo
     end
 
@@ -138,7 +137,6 @@ defmodule AshAge.Changes.CreateEdgeTest do
       assert {:ok, props} = CreateEdge.edge_properties(changeset, @props_edge)
 
       assert props[:when] == DateTime.to_iso8601(when_dt)
-      # Non-vacuity: the struct itself is NOT stored (pre-fix behavior).
       refute props[:when] == when_dt
     end
 
@@ -158,7 +156,7 @@ defmodule AshAge.Changes.CreateEdgeTest do
     end
   end
 
-  describe "sensitive edge properties (S7 runtime guard)" do
+  describe "sensitive edge properties" do
     defmodule SensSrc do
       use Ash.Resource,
         domain: AshAge.TestDomain,
@@ -250,9 +248,6 @@ defmodule AshAge.Changes.CreateEdgeTest do
   describe "destination_ids/2 resolves the `to:` argument" do
     test "a nil/unsupplied `to:` writes no edge (empty list)" do
       changeset = Ash.Changeset.for_create(Tagged, :make, %{})
-      # Tripwire: nil `to:` MUST resolve to `[]` so zero edges are written and
-      # the action still succeeds -- the edge is optional. Fails if someone
-      # later makes a nil `to:` raise or write a bogus edge.
       assert CreateEdge.destination_ids(changeset, to: :friend_id) == []
     end
 

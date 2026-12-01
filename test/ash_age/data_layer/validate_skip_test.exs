@@ -29,6 +29,7 @@ defmodule AshAge.DataLayer.ValidateSkipTest do
         end
       end
 
+    assert :erl_anno.line(error.location) > 0
     assert error.message =~ ":id"
     assert error.message =~ "primary key"
   end
@@ -36,7 +37,7 @@ defmodule AshAge.DataLayer.ValidateSkipTest do
   # refute_dsl_errors is load-bearing: Spark surfaces verifier errors as
   # compiler WARNINGS, so a bare defmodule would still compile if the verifier
   # over-fired on a conforming resource.
-  test "skipping a non-PK attribute still compiles (positive control)" do
+  test "compiles when only a non-primary-key attribute is skipped" do
     refute_dsl_errors do
       defmodule Elixir.AshAge.DataLayer.ValidateSkipTest.Fine do
         use Ash.Resource,

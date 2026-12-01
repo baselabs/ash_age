@@ -3,7 +3,7 @@
 
 defmodule AshAge.Integration.NoMergeTest do
   @moduledoc """
-  End-to-end tripwire for AGENTS.md rule 2: AGE MERGE has catastrophic
+  AGE MERGE has catastrophic
   performance bugs and is banned from EVERY emitted statement. The unit-tier
   never_interpolate_test covers the pure builders; this captures the actual SQL
   Ecto/Postgrex executes for the full CRUD/bulk surface (including statements
@@ -49,7 +49,7 @@ defmodule AshAge.Integration.NoMergeTest do
           "itest_nomerge_ban",
           fn ->
             # Results are ASSERTED (not discarded): an early failure must not
-            # pass the tripwire vacuously.
+            # pass the test without exercising the write.
             {:ok, w} = Widget |> Ash.Changeset.for_create(:create, %{name: "a"}) |> Ash.create()
             assert {:ok, [%{name: "a"}]} = Ash.read(Widget)
 

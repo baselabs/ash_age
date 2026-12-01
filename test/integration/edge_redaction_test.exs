@@ -13,7 +13,7 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   @secret "SECRET-since-value"
 
   # ------------------------------------------------------------------
-  # Part A resource — single-graph Person with a `:friend` edge (T6 wiring).
+  # Person declares a friend edge in the shared graph.
   # ------------------------------------------------------------------
   defmodule Person do
     use Ash.Resource,
@@ -59,7 +59,7 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   end
 
   # ------------------------------------------------------------------
-  # Part B resource — :context, self-referential edge, one provisioned tenant graph
+  # Each context tenant has its own graph for self-referential edges
   # plus one that is deliberately NEVER provisioned.
   # ------------------------------------------------------------------
   defmodule CtxNode do
@@ -113,11 +113,8 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   # Never provisioned — its graph does not exist, so the edge MATCH fails closed.
   @tenant_missing "cccccccc-cccc-cccc-cccc-cccccccccccc"
 
-  # `drop_graph` needs an ACCESS EXCLUSIVE lock that a still-open per-test Sandbox owner
-  # transaction (left behind by the failing Part B update) would block. So — exactly as the
-  # S4 :context tenancy test does — the drop runs at `setup_all` on_exit, after every per-test
-  # owner transaction is gone. Graph DDL is not rolled back by the Sandbox, so the unboxed drop
-  # is what cleans up.
+  # Drop the graph after the test transactions release their locks. Graph DDL
+  # survives those transactions, so cleanup uses an unboxed connection.
   setup_all do
     graph = AshAge.tenant_graph(CtxNode, @tenant_provisioned)
 
@@ -131,9 +128,8 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   end
 
   # ---------------------------------------------------------------------------
-  # Part A — 0-row destination-not-found path is value-free.
   # ---------------------------------------------------------------------------
-  test "Part A: the destination-not-found (0-row) edge error leaks neither the property value nor the destination PK" do
+  test "a missing edge destination error omits its primary key and edge property values" do
     with_graph(
       "itest_edge_redaction",
       fn ->
@@ -154,7 +150,7 @@ defmodule AshAge.Integration.EdgeRedactionTest do
 
         message = Exception.message(err)
 
-        # Non-vacuous: both the property value and the destination UUID are genuinely in the
+        # Both the property value and the destination UUID occur in the
         # changeset (a naive "not found: <dst>" message would echo the UUID). Neither surfaces.
         refute message =~ @secret,
                "property value leaked into the surfaced error: #{message}"
@@ -168,7 +164,6 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   end
 
   # ---------------------------------------------------------------------------
-  # Part B — a genuine Postgrex error on the edge-write path is redacted.
   # ---------------------------------------------------------------------------
   test "a failed edge query returns an unknown error without retaining its parameters" do
     graph = AshAge.tenant_graph(CtxNode, @tenant_provisioned)

@@ -67,27 +67,54 @@ defmodule AshAge.DataLayer.TransformersTest do
     assert :erl_anno.line(error.location) > 0
   end
 
-  describe "ValidateGraph" do
-    test "a graph name that is not a valid AGE identifier fails compilation" do
-      # Transformer DslErrors RAISE out of the defmodule (they are not downgraded
-      # like verifier errors), so assert_raise is the collector here.
-      assert_raise Spark.Error.DslError, ~r/Invalid graph name/, fn ->
-        defmodule Elixir.AshAge.DataLayer.TransformersTest.BadGraph do
+  test "reports an invalid stored property at the attribute declaration" do
+    error =
+      assert_raise Spark.Error.DslError, ~r/valid AGE property names/, fn ->
+        defmodule Elixir.AshAge.DataLayer.TransformersTest.BadProperty do
           use Ash.Resource,
             domain: AshAge.TestDomain,
             validate_domain_inclusion?: false,
             data_layer: AshAge.DataLayer
 
           age do
-            graph(:"bad-graph")
+            graph(:invalid_property)
             repo(AshAge.TestRepo)
           end
 
           attributes do
             uuid_primary_key(:id)
+            attribute(:title, :string, source: :"bad-property")
           end
         end
       end
+
+    assert error.path == [:attributes, :title]
+    assert :erl_anno.line(error.location) > 0
+  end
+
+  describe "ValidateGraph" do
+    test "a graph name that is not a valid AGE identifier fails compilation" do
+      error =
+        assert_raise Spark.Error.DslError, ~r/Invalid graph name/, fn ->
+          defmodule Elixir.AshAge.DataLayer.TransformersTest.BadGraph do
+            use Ash.Resource,
+              domain: AshAge.TestDomain,
+              validate_domain_inclusion?: false,
+              data_layer: AshAge.DataLayer
+
+            age do
+              graph(:"bad-graph")
+              repo(AshAge.TestRepo)
+            end
+
+            attributes do
+              uuid_primary_key(:id)
+            end
+          end
+        end
+
+      assert error.path == [:age, :graph]
+      assert :erl_anno.line(error.location) > 0
     end
 
     test "a valid graph name compiles cleanly" do
@@ -113,26 +140,28 @@ defmodule AshAge.DataLayer.TransformersTest do
 
   describe "ValidateLabelFormat" do
     test "a label that is not a valid AGE identifier fails compilation" do
-      # Unlike ValidateGraph (early pass, collector-visible), this transformer
-      # runs after EnsureLabelled and its DslError RAISES out of the defmodule.
-      assert_raise Spark.Error.DslError, ~r/Invalid label/, fn ->
-        defmodule Elixir.AshAge.DataLayer.TransformersTest.BadLabel do
-          use Ash.Resource,
-            domain: AshAge.TestDomain,
-            validate_domain_inclusion?: false,
-            data_layer: AshAge.DataLayer
+      error =
+        assert_raise Spark.Error.DslError, ~r/Invalid label/, fn ->
+          defmodule Elixir.AshAge.DataLayer.TransformersTest.BadLabel do
+            use Ash.Resource,
+              domain: AshAge.TestDomain,
+              validate_domain_inclusion?: false,
+              data_layer: AshAge.DataLayer
 
-          age do
-            graph(:tx_label_graph)
-            repo(AshAge.TestRepo)
-            label(:"1bad")
-          end
+            age do
+              graph(:tx_label_graph)
+              repo(AshAge.TestRepo)
+              label(:"1bad")
+            end
 
-          attributes do
-            uuid_primary_key(:id)
+            attributes do
+              uuid_primary_key(:id)
+            end
           end
         end
-      end
+
+      assert error.path == [:age, :label]
+      assert :erl_anno.line(error.location) > 0
     end
   end
 

@@ -87,11 +87,10 @@ defmodule AshAge.Cypher.Expr do
     end
   end
 
-  # A relationship-scoped ref (path non-empty) is a Non-goal for this slice
-  # (rel-scoped expr requires a sub-MATCH). Reject fail-closed.
+  # A relationship reference requires another MATCH, which this expression cannot emit.
   defp do_translate(%Ref{relationship_path: [_ | _]} = ref, _acc) do
     path = Ref.name(ref) || ref.relationship_path
-    {:error, unsupported({:ref, path}, "relationship-scoped refs are not translated (Non-goal)")}
+    {:error, unsupported({:ref, path}, "relationship references require a separate MATCH")}
   end
 
   # --- Literals → positional $param (never interpolated) -----------------
@@ -112,7 +111,7 @@ defmodule AshAge.Cypher.Expr do
     alloc_param(acc, nil)
   end
 
-  # --- Arithmetic operators (probe-verified AGE support) -----------------
+  # --- Arithmetic operators -----------------
 
   defp do_translate(%Basic.Plus{left: left, right: right}, acc),
     do: binop(left, "+", right, acc)
@@ -126,9 +125,7 @@ defmodule AshAge.Cypher.Expr do
   defp do_translate(%Basic.Div{left: left, right: right}, acc),
     do: binop(left, "/", right, acc)
 
-  # String concat. Ash uses :<> for concat; AGE uses <> for NOT-EQUAL, so this
-  # MUST emit + (probe C8: n.nm + '-X' → "Widget-X"). A naive symbol-mapping
-  # would silently produce a not-equal predicate.
+  # AGE uses + for concatenation and <> for inequality.
   defp do_translate(%Basic.Concat{left: left, right: right}, acc),
     do: binop(left, "+", right, acc)
 

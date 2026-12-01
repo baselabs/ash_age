@@ -15,8 +15,8 @@ defmodule AshAge.Changes.DestroyEdge do
   source's graph/tenant scope) returns `Ash.Error.Changes.StaleRecord` so Ash
   rolls the vertex back; DB errors are redacted.
 
-  A nil or empty `to:` argument removes NO edge and the action still succeeds
-  (the removal is optional). Make `to:` required at the call site to force one.
+  A nil or empty value for the named argument leaves existing edges in place.
+  Declare the argument required if callers must supply a destination.
   """
   use Ash.Resource.Change
 

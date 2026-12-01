@@ -43,7 +43,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert cypher =~ "MATCH (a:Node)-[:LINK*1..3]->(b:Node)"
     assert cypher =~ "WHERE a.`id` = sid.`id`"
     assert cypher =~ "RETURN a.`id` AS s1, b.`id` AS d1"
-    # No SQL DISTINCT — per-path rows are returned so row_count is pre-dedup (§5.4).
+    # No SQL DISTINCT — per-path rows are returned so row_count is counted before deduplication.
     refute cypher =~ "DISTINCT"
     # never-interpolate: the id VALUE lives only in params, referenced as $ids.
     assert cypher =~ "$ids"
