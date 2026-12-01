@@ -154,8 +154,16 @@ defmodule AshAge.Type.Agtype do
       trimmed == "null" -> nil
       trimmed == "true" -> true
       trimmed == "false" -> false
-      String.starts_with?(trimmed, ["\"", "[", "{"]) -> Jason.decode!(trimmed)
+      String.starts_with?(trimmed, <<?">>) -> Jason.decode!(trimmed)
+      String.starts_with?(trimmed, ["[", "{"]) -> decode_container(trimmed)
       true -> parse_number(trimmed)
+    end
+  end
+
+  defp decode_container(text) do
+    case Jason.decode(text) do
+      {:ok, value} -> value
+      {:error, _} -> text
     end
   end
 
