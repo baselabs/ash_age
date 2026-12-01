@@ -13,8 +13,6 @@ defmodule AshAge.Integration.NoMergeTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
-  require Ash.Query
-
   defmodule Widget do
     use Ash.Resource,
       domain: AshAge.TestDomain,

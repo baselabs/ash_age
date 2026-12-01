@@ -14,7 +14,6 @@ defmodule AshAge.Integration.SessionSearchPathTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
-  alias AshAge.Session
   alias AshAge.TestRepo
   alias Ecto.Adapters.SQL
 

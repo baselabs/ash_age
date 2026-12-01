@@ -15,7 +15,6 @@ defmodule AshAge.ErrorsTest do
   alias Ash.Query.Ref
 
   defp q, do: %Query{resource: __MODULE__, graph: :g, label: :L, repo: __MODULE__, params: %{}}
-  defp ref(name), do: %Ref{attribute: %{name: name}}
 
   describe "UnsupportedFilter redaction" do
     test "renders the operator and field, never a value" do
