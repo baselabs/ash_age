@@ -7,11 +7,6 @@ defmodule AshAge.Integration.DestroyQueryTest do
 
   require Ash.Query
 
-  # Plain resource: bulk destroy by query (one DETACH DELETE over a translated
-  # filter, not N per-record destroys). can?(:destroy_query) gates the path; when
-  # false Ash falls back to per-record destroy/2 (correct but slower). This test
-  # proves the destroy_query path is CORRECT: the translated WHERE deletes exactly
-  # the matched rows and the WHERE carries the tenant scope (F5).
   defmodule Thing do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -40,10 +35,6 @@ defmodule AshAge.Integration.DestroyQueryTest do
     end
   end
 
-  # :attribute multitenant resource for the F5 cross-tenant tripwire: a destroy_query
-  # under tenant A must delete ONLY A's matched rows; tenant B's rows must SURVIVE
-  # (re-read B and assert). The barrier is the translated WHERE carrying the tenant
-  # predicate Ash attaches to the bulk-action query.
   defmodule TenantThing do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -124,28 +115,42 @@ defmodule AshAge.Integration.DestroyQueryTest do
       end)
     end
 
-    test "return_records? returns the destroyed records (read-then-delete path)" do
-      # Cypher can't RETURN deleted nodes, so return_records? reads the matched set
-      # first then deletes. This exercises that two-statement path.
+    test "returns exactly the vertices deleted by a sorted and limited query" do
       with_graph(:itest_destroy_query, fn ->
-        {:ok, _} = create(Thing, %{status: "active", value: 1})
-        {:ok, _} = create(Thing, %{status: "active", value: 2})
-        {:ok, _} = create(Thing, %{status: "archived", value: 3})
+        {:ok, low} = create(Thing, %{status: "active", value: 1})
+        {:ok, middle} = create(Thing, %{status: "active", value: 2})
+        {:ok, high} = create(Thing, %{status: "active", value: 3})
+        {:ok, archived} = create(Thing, %{status: "archived", value: 4})
 
-        query = Thing |> Ash.Query.for_read(:read) |> Ash.Query.filter(status == "active")
+        query =
+          Thing
+          |> Ash.Query.for_read(:read)
+          |> Ash.Query.filter(status == "active")
+          |> Ash.Query.sort(value: :desc)
+          |> Ash.Query.offset(1)
+          |> Ash.Query.limit(1)
 
-        assert %Ash.BulkResult{status: :success, records: records} =
-                 Ash.bulk_destroy!(query, :destroy, %{}, return_records?: true)
+        statements =
+          capture_sql(fn ->
+            assert %Ash.BulkResult{status: :success, records: [deleted]} =
+                     Ash.bulk_destroy!(query, :destroy, %{},
+                       strategy: [:atomic],
+                       return_records?: true
+                     )
 
-        assert length(records) == 2
-        assert Enum.all?(records, &(&1.status == "active"))
-        # Only the archived row survives.
-        assert length(Ash.read!(Thing)) == 1
+            assert deleted.id == middle.id
+          end)
+
+        assert [statement] = Enum.filter(statements, &String.contains?(&1, "MATCH (n:Thing)"))
+        assert statement =~ "DETACH DELETE n RETURN n"
+
+        remaining = Thing |> Ash.read!() |> Enum.map(& &1.id) |> MapSet.new()
+        assert remaining == MapSet.new([low.id, high.id, archived.id])
       end)
     end
   end
 
-  describe "cross-tenant isolation (F5 tripwire)" do
+  describe "cross-tenant isolation" do
     test "destroy_query under tenant A deletes only A's rows; B's rows survive" do
       with_graph(:itest_destroy_query_tenant, fn ->
         org_a = "org-a"
@@ -185,7 +190,7 @@ defmodule AshAge.Integration.DestroyQueryTest do
         assert a_after.id == a2.id
         assert a_after.status == "archived"
 
-        # B: BOTH rows survive (re-read — the binding F5 assertion).
+        # Both rows in tenant B survive.
         assert {:ok, b_remaining} =
                  TenantThing |> Ash.Query.for_read(:read) |> Ash.read(tenant: org_b)
 

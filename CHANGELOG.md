@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Return the vertices deleted by the bulk destroy statement, including sorted and limited queries.
 - Keep optional edge removal actions successful when no destinations are supplied.
 - Corrected the ash_hooks webhooks guide to the ash_hooks API.
 - Ignore stored vertex properties for attributes declared in `skip`.

@@ -1046,27 +1046,8 @@ defmodule AshAge.DataLayer do
     )
   end
 
-  # === destroy_query ===
-  #
-  # Bulk destroy by query: one `MATCH ... WHERE <translated filter> DETACH DELETE n`
-  # over the full filtered set (Ash's `:destroy_query` gate). The WHERE is the SAME
-  # translated filter the read path uses (`build_where`), so destroy_query deletes
-  # EXACTLY the rows a read would return — including the tenant predicate Ash
-  # attaches to the bulk-action query for :attribute multitenancy (verified at
-  # Ash `destroy/bulk.ex:714` -> `read.ex:2749 handle_attribute_multitenancy`).
-  # Ash rejects unsupported filter operators at `Ash.Query` build via
-  # `can?({:filter_expr, _})`, so an untranslatable filter cannot reach this path
-  # (the catastrophic unscoped-delete case is gated upstream). `return_records?`
-  # uses read-then-delete: Cypher cannot RETURN deleted nodes.
-
   @impl true
-  def destroy_query(query, changeset, resource, opts) do
-    # `changeset` is the destroy-action template (no attribute changes for a plain
-    # destroy); it is unused here. Ash attaches before/after-action hooks to it
-    # out-of-band — when a destroy action carries hooks, Ash falls back to
-    # per-record `destroy/2` (already safe) instead of calling destroy_query.
-    _ = changeset
-
+  def destroy_query(query, _changeset, resource, opts) do
     case validate_expression(query) do
       {:error, _} = e -> rejected_span(:destroy, resource, e)
       :ok -> do_destroy_query(query, resource, opts)
@@ -1093,29 +1074,12 @@ defmodule AshAge.DataLayer do
   defp destroy_query_body(query, resource, opts) do
     label = validated_label(resource)
     return_records? = Map.get(opts, :return_records?, false)
+    {cypher, params} = AshAge.Query.delete_cypher(query, label, return_records?)
 
-    if return_records? do
-      # Cypher can't RETURN deleted nodes — materialize the matched records first
-      # (via the read path), then DELETE. The two statements run inside with_rls's
-      # transaction (when RLS is on) so the read and delete see the same scoped view.
-      with {:ok, records} <- run_query_body(query, resource),
-           :ok <- destroy_query_delete(query, label) do
-        {:ok, records}
-      end
-    else
-      destroy_query_delete(query, label)
-    end
-  end
-
-  defp destroy_query_delete(query, label) do
-    {cypher, params} = AshAge.Query.delete_cypher(query, label)
-
-    case build_and_query(query.repo, query.graph, cypher, params, :write) do
-      {:ok, _} ->
-        :ok
-
-      {:error, _} = error ->
-        error
+    case build_and_query(query.repo, query.graph, cypher, params, :write, n: :agtype) do
+      {:ok, %{rows: rows}} when return_records? -> {:ok, decode_records(resource, rows)}
+      {:ok, _} -> :ok
+      {:error, _} = error -> error
     end
   end
 

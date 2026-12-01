@@ -124,39 +124,21 @@ defmodule AshAge.Query do
   @doc """
   Builds the Cypher for a bulk destroy by query.
 
-  `MATCH (n:LABEL) WHERE <translated filter> [WITH n SKIP .. LIMIT ..] DETACH DELETE n`.
-  Uses the SAME `build_where` as the read path, so destroy_query deletes exactly the
-  rows a read would return — including the tenant predicate Ash attaches for
-  `:attribute` multitenancy. LIMIT/SKIP are honored via a `WITH n` pass-through:
-  Ash does NOT slice the query above the data layer for destroy_query
-  (`bulk.ex:622-723 do_atomic_destroy` passes it through), so a user-supplied limit
-  must bound the deletion here or it over-deletes (the ETS `destroy_query` reference
-  honors limit too). No `ORDER BY`: without a deterministic sort, which rows die is
-  unspecified — same as ETS, which sorts by PK only.
+  Uses the read filter and applies sorting, offset, and limit before deletion.
+  With `return_records?`, the same statement returns the deleted vertices.
   """
-  @spec delete_cypher(t(), atom() | String.t()) :: {String.t(), map()}
-  def delete_cypher(query, label) do
+  @spec delete_cypher(t(), atom() | String.t(), boolean()) :: {String.t(), map()}
+  def delete_cypher(query, label, return_records? \\ false) do
     label = AshAge.Migration.validate_identifier!(label)
     {where_parts, query} = build_where(query)
 
     base = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts)
 
-    delete =
-      if query.limit == nil and query.offset == nil do
-        ["DETACH DELETE n"]
-      else
-        # `WITH n` passes the WHERE-matched set into the ORDER BY/SKIP/LIMIT,
-        # bounding the DETACH DELETE to the limited slice (standard Cypher).
-        # ORDER BY is honored when present so a sorted+limited destroy deletes
-        # the deterministically-sorted slice, not an arbitrary one.
-        ["WITH n"] ++
-          build_order_by(query.sort) ++
-          build_skip(query.offset) ++
-          build_limit(query.limit) ++
-          ["DETACH DELETE n"]
-      end
+    modifiers = build_order_by(query.sort) ++ build_skip(query.offset) ++ build_limit(query.limit)
+    scope = if modifiers == [], do: base, else: base ++ ["WITH n" | modifiers]
+    delete = if return_records?, do: ["DETACH DELETE n", "RETURN n"], else: ["DETACH DELETE n"]
 
-    {Enum.join(base ++ delete, " "), query.params}
+    {Enum.join(scope ++ delete, " "), query.params}
   end
 
   @doc """
@@ -185,8 +167,7 @@ defmodule AshAge.Query do
       else
         # `WITH n` passes the WHERE-matched set into the ORDER BY/SKIP/LIMIT.
         # ORDER BY is honored when present so a sorted+limited bulk_update updates
-        # the deterministically-sorted slice, not an arbitrary one (cross-vendor
-        # closeout finding: SKIP/LIMIT without ORDER BY selected arbitrary rows).
+        # the deterministically sorted slice.
         ["WITH n"] ++
           build_order_by(query.sort) ++
           build_skip(query.offset) ++

@@ -97,6 +97,16 @@ defmodule AshAge.QueryTest do
     end
   end
 
+  test "returns the deleted vertices after scoping the sorted slice" do
+    scoped = query(sort: [name: :desc], offset: 1, limit: 2)
+    {cypher, params} = Query.delete_cypher(scoped, :Person, true)
+
+    assert cypher ==
+             "MATCH (n:Person) WITH n ORDER BY n.`name` DESC SKIP 1 LIMIT 2 DETACH DELETE n RETURN n"
+
+    assert params == %{}
+  end
+
   describe "update_cypher/3" do
     test "a sorted+limited query emits ORDER BY before LIMIT (deterministic slice)" do
       # Cross-vendor closeout finding: SKIP/LIMIT without ORDER BY selected an
