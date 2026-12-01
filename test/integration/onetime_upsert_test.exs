@@ -3,16 +3,16 @@
 
 defmodule AshAge.Integration.OnetimeUpsertTest do
   @moduledoc """
-  Executable proof of the documented pattern "Race-free upserts with
-  ash_onetime" (documentation/idempotent-upserts.md).
+  Executable proof of the documented pattern "Exactly-once request admission
+  and response replay with ash_onetime" (documentation/idempotent-upserts.md).
 
-  ash_age's upsert is a two-statement MATCH-then-CREATE path and AGE has NO
-  unique constraint, so concurrent upserts of the same identity can both take
-  the CREATE branch. An AGE graph IS PostgreSQL: when the host reserves an
-  ash_onetime admission claim in the SAME transaction that performs the graph
-  write, PostgreSQL's unique constraint becomes the arbiter AGE lacks — the
-  loser's claim insert blocks on the winner's row and returns a typed error
-  (or replays after commit), and its graph write never commits.
+  An upsert's identity index arbitrates concurrent inserts, but each call still
+  runs the graph action. An AGE graph is PostgreSQL: when the host reserves an
+  ash_onetime admission claim in the same transaction that performs the graph
+  write, the claim table's unique constraint admits one request per key. The
+  loser's claim insert blocks on the winner's row and returns a typed result
+  (or replays the stored response after commit), and its graph write never
+  runs.
 
   This test runs the REAL claim-store DDL (rendered from ash_onetime's own
   migration template — no hand-rolled table) on the same AGE server, then:
