@@ -304,7 +304,12 @@ if Code.ensure_loaded?(Igniter) do
 
         item ->
           %{start: start} = Sourceror.get_range(Zipper.node(item), include_comments: true)
-          separator = if start[:line] == list_start[:line], do: ", ", else: ",\n"
+
+          separator =
+            if start[:line] == list_start[:line],
+              do: ", ",
+              else: ",\n" <> String.duplicate(" ", start[:column] - 1)
+
           Patch.new(%{start: start, end: start}, extension <> separator)
       end
     end
