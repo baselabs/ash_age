@@ -27,6 +27,7 @@ defmodule Mix.Tasks.AshAge.InstallTest do
       |> assert_creates("lib/test/postgrex_types.ex", fn contents ->
         assert contents =~ "Postgrex.Types.define("
         assert contents =~ "Test.PostgrexTypes"
+
         assert contents =~
                  "[AshAge.Postgrex.AgtypeExtension] ++ Ecto.Adapters.Postgres.extensions()"
       end)
@@ -119,6 +120,34 @@ defmodule Mix.Tasks.AshAge.InstallTest do
     |> Igniter.compose_task(Install)
     |> assert_unchanged(["config/config.exs", "config/runtime.exs", "lib/test/custom_types.ex"])
     |> apply_igniter!()
+  end
+
+  test "prepends agtype to the existing list in a concatenated extensions argument" do
+    config = """
+    import Config
+
+    config :test, ecto_repos: [Test.GraphStore]
+    config :test, Test.GraphStore, types: Test.CustomTypes
+    """
+
+    types = """
+    Postgrex.Types.define(
+      Test.CustomTypes,
+      [Test.CustomExtension] ++ Ecto.Adapters.Postgres.extensions()
+    )
+    """
+
+    test_project(files: %{"config/config.exs" => config, "lib/test/custom_types.ex" => types})
+    |> Igniter.compose_task(Install)
+    |> apply_igniter!()
+    |> assert_content_equals(
+      "lib/test/custom_types.ex",
+      String.replace(
+        types,
+        "[Test.CustomExtension]",
+        "[AshAge.Postgrex.AgtypeExtension, Test.CustomExtension]"
+      )
+    )
   end
 
   test "uses --repo to wire one repo in a project with multiple repos" do
