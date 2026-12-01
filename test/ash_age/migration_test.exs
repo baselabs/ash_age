@@ -4,6 +4,8 @@
 defmodule AshAge.MigrationTest do
   use ExUnit.Case, async: true
 
+  alias Spark.Options.ValidationError
+
   describe "validate_identifier!/1" do
     test "accepts valid identifiers" do
       assert AshAge.Migration.validate_identifier!("my_graph") == "my_graph"
@@ -122,7 +124,7 @@ defmodule AshAge.MigrationTest do
     end
   end
 
-  describe "provision_tenant/3 identifier validation" do
+  describe "provision_tenant/3 validation" do
     test "rejects an invalid graph name before any DDL" do
       assert_raise ArgumentError, ~r/invalid AGE identifier/, fn ->
         AshAge.Migration.provision_tenant(AshAge.TestRepo, "has-a-hyphen", vlabels: ["Doc"])
@@ -130,14 +132,30 @@ defmodule AshAge.MigrationTest do
     end
 
     test "rejects an invalid vertex label" do
-      assert_raise ArgumentError, ~r/invalid AGE identifier/, fn ->
+      assert_raise ValidationError, ~r/expected a valid AGE identifier/, fn ->
         AshAge.Migration.provision_tenant(AshAge.TestRepo, "good_graph", vlabels: ["Bad-Label"])
       end
     end
 
     test "rejects an invalid edge label" do
-      assert_raise ArgumentError, ~r/invalid AGE identifier/, fn ->
+      assert_raise ValidationError, ~r/expected a valid AGE identifier/, fn ->
         AshAge.Migration.provision_tenant(AshAge.TestRepo, "good_graph", elabels: ["Bad-Label"])
+      end
+    end
+
+    test "rejects unknown options before connecting to the repo" do
+      assert_raise ValidationError, ~r/vlables/, fn ->
+        AshAge.Migration.provision_tenant(AshAge.TestRepo, "good_graph", vlables: ["Doc"])
+      end
+    end
+
+    test "rejects a non-list option or a module that is not an AshAge resource" do
+      assert_raise ValidationError, ~r/expected list/, fn ->
+        AshAge.Migration.provision_tenant(AshAge.TestRepo, "good_graph", vlabels: "Doc")
+      end
+
+      assert_raise ValidationError, ~r/expected an AshAge resource/, fn ->
+        AshAge.Migration.provision_tenant(AshAge.TestRepo, "good_graph", resources: [String])
       end
     end
   end

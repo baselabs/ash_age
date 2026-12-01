@@ -217,7 +217,8 @@ defmodule AshAge.DataLayer do
       AshAge.DataLayer.Verifiers.ValidateMultitenancyAttr,
       AshAge.DataLayer.Verifiers.ValidateEdge,
       AshAge.DataLayer.Verifiers.ValidateSensitive,
-      AshAge.DataLayer.Verifiers.ValidateSkip
+      AshAge.DataLayer.Verifiers.ValidateSkip,
+      AshAge.DataLayer.Verifiers.ValidateTraversal
     ]
 
   # === Capability Declarations ===

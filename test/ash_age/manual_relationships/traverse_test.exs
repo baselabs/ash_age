@@ -8,6 +8,11 @@ defmodule AshAge.ManualRelationships.TraverseTest do
   alias Ash.Resource.Info, as: ResourceInfo
   alias Ash.Resource.ManualRelationship.Context
   alias AshAge.ManualRelationships.Traverse
+  alias AshAge.ManualRelationships.Traverse.Options
+  alias Spark.Error.DslError
+  alias Spark.Options.ValidationError
+
+  import Spark.Test, only: [assert_dsl_error: 2]
 
   # ---- build_traverse/1 (pure Cypher builder) ----
 
@@ -116,26 +121,58 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     end
   end
 
-  # ---- validate_opts!/1 ----
+  test "defaults to outgoing traversal with a minimum depth of one" do
+    assert {:ok, %Options{edge_label: :LINK, direction: :outgoing, min_depth: 1, max_depth: 2}} =
+             Traverse.validate_opts(edge_label: :LINK, max_depth: 2)
+  end
 
-  test "validate_opts! requires max_depth >= 1 and min <= max" do
-    assert_raise ArgumentError, fn -> Traverse.validate_opts!(edge_label: :LINK, max_depth: 0) end
+  test "runtime loading returns a structured error for invalid traversal options" do
+    context = %Context{}
+    base = [edge_label: :LINK, max_depth: 2]
 
-    assert_raise ArgumentError, fn ->
-      Traverse.validate_opts!(edge_label: :LINK, max_depth: 2, min_depth: 3)
+    for {opts, key} <- [
+          {Keyword.put(base, :max_depth, 0), :max_depth},
+          {Keyword.put(base, :max_depth, :x), :max_depth},
+          {Keyword.put(base, :min_depth, 0), :min_depth},
+          {Keyword.put(base, :min_depth, 3), :min_depth},
+          {Keyword.put(base, :direction, :sideways), :direction},
+          {Keyword.put(base, :direciton, :incoming), :direciton},
+          {Keyword.put(base, :edge_label, "bad-label"), :edge_label},
+          {Keyword.delete(base, :edge_label), [:edge_label]},
+          {Keyword.delete(base, :max_depth), [:max_depth]}
+        ] do
+      assert {:error, %ValidationError{key: ^key}} = Traverse.load([], opts, context)
     end
+  end
 
-    assert_raise ArgumentError, fn ->
-      Traverse.validate_opts!(edge_label: :LINK, max_depth: :x)
-    end
+  test "reports unknown traversal options at the relationship declaration" do
+    error =
+      assert_dsl_error %DslError{path: [:relationships, :ancestors, :manual]} do
+        defmodule Elixir.AshAge.ManualRelationships.TraverseTest.InvalidTraversal do
+          use Ash.Resource,
+            domain: AshAge.TestDomain,
+            validate_domain_inclusion?: false,
+            data_layer: AshAge.DataLayer
 
-    assert_raise ArgumentError, fn -> Traverse.validate_opts!(max_depth: 2) end
+          age do
+            graph(:invalid_traversal)
+            repo(AshAge.TestRepo)
+          end
 
-    assert_raise ArgumentError, fn ->
-      Traverse.validate_opts!(edge_label: :LINK, max_depth: 2, direction: :sideways)
-    end
+          attributes do
+            uuid_primary_key(:id)
+          end
 
-    assert {:LINK, :outgoing, 1, 2} = Traverse.validate_opts!(edge_label: :LINK, max_depth: 2)
+          relationships do
+            has_many :ancestors, __MODULE__ do
+              manual({Traverse, edge_label: :LINK, max_depth: 2, direciton: :incoming})
+            end
+          end
+        end
+      end
+
+    assert error.message =~ "direciton"
+    assert :erl_anno.line(error.location) > 0
   end
 
   test "uses the common stored discriminator throughout the path" do

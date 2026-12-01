@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject unknown or invalid traversal and tenant provisioning options, with declaration locations
+  for traversal DSL errors.
+
 - Diagnose invalid edge declarations and edge change options at the resource declaration.
 
 - Load same-resource aggregates on records using the aggregate's own filter and tenant scope.

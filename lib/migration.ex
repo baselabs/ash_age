@@ -28,9 +28,25 @@ defmodule AshAge.Migration do
   """
 
   alias Ash.Resource.Info, as: ResourceInfo
+  alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Identity
   alias Ecto.Adapters.SQL
+
+  defmodule ProvisionOptions do
+    @moduledoc false
+    alias AshAge.Migration
+
+    identifier = {:custom, Migration, :validate_identifier, []}
+    resource = {:custom, Migration, :validate_resource, []}
+
+    use Spark.Options.Validator,
+      schema: [
+        vlabels: [type: {:list, identifier}, default: []],
+        resources: [type: {:list, resource}, default: []],
+        elabels: [type: {:list, identifier}, default: []]
+      ]
+  end
 
   @doc """
   Creates an AGE graph with the given name.
@@ -171,6 +187,26 @@ defmodule AshAge.Migration do
 
   def identifier?(name) when is_atom(name), do: identifier?(Atom.to_string(name))
 
+  def identifier?(_name), do: false
+
+  @doc false
+  def validate_identifier(name) do
+    if name not in [nil, true, false] and identifier?(name) do
+      {:ok, name}
+    else
+      {:error, "expected a valid AGE identifier"}
+    end
+  end
+
+  @doc false
+  def validate_resource(resource) do
+    if ResourceInfo.resource?(resource) and Ash.DataLayer.data_layer(resource) == DataLayer do
+      {:ok, resource}
+    else
+      {:error, "expected an AshAge resource"}
+    end
+  end
+
   @doc false
   # Validates a PostgreSQL custom GUC name (`namespace.name`). Postgres requires a
   # dot for a custom (unreserved) parameter; both segments follow identifier rules.
@@ -206,10 +242,10 @@ defmodule AshAge.Migration do
   """
   @spec provision_tenant(module(), String.t(), keyword()) :: :ok
   def provision_tenant(repo, graph_name, opts \\ []) do
+    options = ProvisionOptions.validate!(opts)
     graph = validate_identifier!(graph_name)
-    elabels = opts |> Keyword.get(:elabels, []) |> Enum.map(&validate_identifier!/1)
-    vertices = Keyword.get(opts, :vlabels, []) ++ Keyword.get(opts, :resources, [])
-    vertices = Enum.flat_map(vertices, &vertex_ddl(graph, &1))
+    elabels = Enum.map(options.elabels, &validate_identifier!/1)
+    vertices = Enum.flat_map(options.vlabels ++ options.resources, &vertex_ddl(graph, &1))
 
     {:ok, :ok} =
       repo.transaction(fn ->

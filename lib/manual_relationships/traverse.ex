@@ -34,72 +34,67 @@ defmodule AshAge.ManualRelationships.Traverse do
   alias AshAge.Multitenancy
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
+  alias Spark.Options.ValidationError
+
+  defmodule Options do
+    @moduledoc false
+    use Spark.Options.Validator,
+      schema: [
+        edge_label: [type: {:custom, Migration, :validate_identifier, []}, required: true],
+        direction: [type: {:in, [:outgoing, :incoming, :both]}, default: :outgoing],
+        max_depth: [type: :pos_integer, required: true],
+        min_depth: [type: :pos_integer, default: 1]
+      ]
+  end
 
   @impl true
   def select(_opts), do: []
 
   @impl true
-  def load([], _opts, _context), do: {:ok, %{}}
+  def load(records, opts, context) do
+    with {:ok, options} <- validate_opts(opts) do
+      load_validated(records, options, context)
+    end
+  end
 
-  def load(records, opts, %Context{} = context) do
+  @doc false
+  def validate_opts(opts) do
+    with {:ok, options} <- Options.validate(opts) do
+      validate_depths(options)
+    end
+  end
+
+  defp validate_depths(%Options{min_depth: min, max_depth: max} = options) when min <= max,
+    do: {:ok, options}
+
+  defp validate_depths(%Options{min_depth: min}) do
+    {:error,
+     ValidationError.exception(
+       key: :min_depth,
+       value: min,
+       message: "invalid :min_depth: must be less than or equal to :max_depth"
+     )}
+  end
+
+  defp load_validated([], _options, _context), do: {:ok, %{}}
+
+  defp load_validated(records, options, %Context{} = context) do
     source = context.relationship.source
     dest = context.relationship.destination
     card = context.relationship.cardinality
-    {_edge_label, direction, _min_depth, max_depth} = opts_tuple = validate_opts!(opts)
 
     Telemetry.span(
       :traverse,
-      %{resource: source, multitenancy: strategy(source), direction: direction},
+      %{resource: source, multitenancy: strategy(source), direction: options.direction},
       fn ->
-        {result, row_count} = do_load(records, context, source, dest, card, opts_tuple)
+        {result, row_count} = do_load(records, context, source, dest, card, options)
 
-        {result, stop_meta(result, row_count, max_depth)}
+        {result, stop_meta(result, row_count, options.max_depth)}
       end
     )
   end
 
-  @doc false
-  # Validates the manual opts. Raises a value-free ArgumentError on any bad value
-  # (config/programmer error → surfaces as a :traverse :exception event). Returns
-  # {edge_label_atom, direction, min_depth, max_depth}.
-  def validate_opts!(opts) do
-    edge_label =
-      Keyword.get(opts, :edge_label) || raise ArgumentError, "traverse requires :edge_label"
-
-    _ = Migration.validate_identifier!(edge_label)
-    direction = Keyword.get(opts, :direction, :outgoing)
-
-    unless direction in [:outgoing, :incoming, :both],
-      do: raise(ArgumentError, "traverse :direction must be :outgoing | :incoming | :both")
-
-    max_depth = Keyword.get(opts, :max_depth)
-    min_depth = Keyword.get(opts, :min_depth, 1)
-
-    unless is_integer(max_depth) and max_depth >= 1,
-      do:
-        raise(
-          ArgumentError,
-          "traverse :max_depth must be an integer >= 1 (unbounded `*` is forbidden)"
-        )
-
-    unless is_integer(min_depth) and min_depth >= 1 and min_depth <= max_depth,
-      do:
-        raise(
-          ArgumentError,
-          "traverse :min_depth must be an integer with 1 <= min_depth <= max_depth"
-        )
-
-    {edge_label, direction, min_depth, max_depth}
-  end
-
-  defp do_load(
-         records,
-         context,
-         source,
-         dest,
-         card,
-         {edge_label, direction, min_depth, max_depth}
-       ) do
+  defp do_load(records, context, source, dest, card, options) do
     with {:ok, graph, {tenant_attr, tenant}, source_tenant} <-
            resolve_scope(source, dest, context) do
       src_pkey = Ash.Resource.Info.primary_key(source)
@@ -108,10 +103,10 @@ defmodule AshAge.ManualRelationships.Traverse do
       ids = Enum.uniq(Enum.map(records, &encode_id(&1, source, src_pkey, src_types)))
 
       spec = %{
-        direction: direction,
-        edge_label: edge_label,
-        min_depth: min_depth,
-        max_depth: max_depth,
+        direction: options.direction,
+        edge_label: options.edge_label,
+        min_depth: options.min_depth,
+        max_depth: options.max_depth,
         src_label: Info.label(source),
         dest_label: Info.label(dest),
         src_pkey: Enum.map(src_pkey, &Info.property(source, &1)),
@@ -301,7 +296,7 @@ defmodule AshAge.ManualRelationships.Traverse do
 
   defp edge_fragment(:incoming, label), do: "<-[:#{label}]-"
   defp edge_fragment(:both, label), do: "-[:#{label}]-"
-  defp edge_fragment(_outgoing, label), do: "-[:#{label}]->"
+  defp edge_fragment(:outgoing, label), do: "-[:#{label}]->"
 
   defp src_match(src_pkey) do
     Enum.map_join(src_pkey, " AND ", fn f ->
