@@ -71,7 +71,8 @@ defmodule AshAge.Integration.UpsertTest do
     end
 
     identities do
-      identity :active_email, [:email], where: expr(active == true)
+      identity :active_email, [:email],
+        where: expr(active == true and string_starts_with(email, "par"))
     end
 
     actions do
@@ -205,7 +206,10 @@ defmodule AshAge.Integration.UpsertTest do
 
         outside = Ash.create!(PartialUser, %{email: "partial", active: false}, opts)
         assert outside.id not in [inactive.id, active.id]
-        assert length(Ash.read!(PartialUser)) == 3
+        mixed_case = Ash.create!(PartialUser, %{email: "Partial"})
+        another = Ash.create!(PartialUser, %{email: "Partial"})
+        assert mixed_case.id != another.id
+        assert length(Ash.read!(PartialUser)) == 5
       end,
       resources: [PartialUser]
     )

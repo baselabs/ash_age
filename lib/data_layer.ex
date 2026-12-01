@@ -711,8 +711,6 @@ defmodule AshAge.DataLayer do
   # with_rls entirely (nothing to scope) before this is ever reached.
   defp bulk_tenant([{changeset, _} | _]), do: Map.get(changeset, :to_tenant)
 
-  defp same_rls_tenant?(_resource, []), do: true
-
   defp same_rls_tenant?(resource, entries) do
     tenant = bulk_tenant(entries)
 
@@ -1459,7 +1457,7 @@ defmodule AshAge.DataLayer do
   end
 
   defp update_many_scope(resource, tenant) do
-    required? = not Ash.Resource.Info.multitenancy_global?(resource)
+    required? = !Ash.Resource.Info.multitenancy_global?(resource)
     Multitenancy.attribute_scope(resource, tenant, required?)
   end
 
@@ -1861,14 +1859,16 @@ defmodule AshAge.DataLayer do
     execution = Info.execution(resource, context)
     execution = %{execution | timeout: timeout || execution.timeout}
 
-    Info.with_transaction_execution(resource, execution, fn ->
-      run_transaction(execution, fn ->
-        if function_exported?(execution.repo, :on_transaction_begin, 1) do
-          execution.repo.on_transaction_begin(reason)
-        end
+    operation = fn ->
+      if function_exported?(execution.repo, :on_transaction_begin, 1) do
+        execution.repo.on_transaction_begin(reason)
+      end
 
-        fun.()
-      end)
+      fun.()
+    end
+
+    Info.with_transaction_execution(resource, execution, fn ->
+      run_transaction(execution, operation)
     end)
   end
 
@@ -2192,15 +2192,15 @@ defmodule AshAge.DataLayer do
   defp invalid_query_input(_kind, message), do: InvalidFilterValue.exception(message: message)
 
   @doc false
-  # The data layer builds SQL with Parameterized and supplies values as bindings.
-  # Fixed catalog queries and the RLS GUC update also bind their values.
-  # sobelow_skip ["SQL.Query"]
   def execute_query(repo, sql, params, kind, opts \\ [])
 
   def execute_query(%{repo: repo, timeout: timeout}, sql, params, kind, opts) do
     execute_query(repo, sql, params, kind, opts ++ timeout_options(timeout))
   end
 
+  # Statements come from Parameterized, validated identifiers, or fixed catalog SQL.
+  # Filter, mutation, and GUC values reach SQL.query only as bindings.
+  # sobelow_skip ["SQL.Query"]
   def execute_query(repo, sql, params, kind, opts) do
     case SQL.query(repo, sql, params, [log: false, telemetry_event: false] ++ opts) do
       {:ok, _} = result -> result

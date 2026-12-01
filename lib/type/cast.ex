@@ -20,6 +20,9 @@ defmodule AshAge.Type.Cast do
   # `$1` JSON parameter, so the `$` in the tag never touches query syntax.
   @binary_tag "$age64$"
 
+  @dump_error "could not dump graph property to its Ash storage type"
+  @load_error "could not load graph property from its Ash storage type"
+
   @doc false
   # Keep arbitrary bytes in the existing tagged AGE string format.
   def encode_binary(value) when is_binary(value), do: @binary_tag <> Base.encode64(value)
@@ -55,14 +58,30 @@ defmodule AshAge.Type.Cast do
   # without this, a type whose storage class depends on constraints would
   # verify one way and store another.
   defp normalize_spec({type, constraints}) when is_list(constraints), do: {type, constraints}
-  defp normalize_spec(type), do: {type, []}
+
+  defp normalize_spec(type) do
+    type = Ash.Type.get_type(type)
+
+    if Ash.Type.ash_type?(type) do
+      {type, default_constraints(type)}
+    else
+      {type, []}
+    end
+  end
+
+  defp default_constraints(type) do
+    case Ash.Type.init(type, []) do
+      {:ok, constraints} -> constraints
+      {:error, _} -> raise ArgumentError, "graph property type requires declared constraints"
+    end
+  end
 
   @doc false
   def serialize_value(value, spec) do
     {type, constraints} = normalize_spec(spec)
 
     case storage_class(type, constraints) do
-      nil -> value
+      nil -> to_wire(value, nil, constraints)
       storage -> dump(type, value, constraints, storage)
     end
   end
@@ -70,31 +89,33 @@ defmodule AshAge.Type.Cast do
   defp dump(type, value, constraints, storage) do
     case Ash.Type.dump_to_native(type, value, constraints) do
       {:ok, native} -> to_wire(native, storage, constraints)
-      _ -> raise ArgumentError
+      _ -> raise ArgumentError, @dump_error
     end
   rescue
-    _ -> raise ArgumentError, "could not dump graph property to its Ash storage type"
+    _ -> reraise ArgumentError, @dump_error, Enum.map(__STACKTRACE__, &without_arguments/1)
   end
 
   defp to_wire(nil, _storage, _constraints), do: nil
   defp to_wire(value, :binary, _constraints), do: encode_binary(value)
   defp to_wire(value, :uuid, _constraints), do: UUID.load!(value)
-  defp to_wire(%Date{} = value, :date, _constraints), do: Date.to_iso8601(value)
+
+  defp to_wire(%Date{} = value, storage, _constraints) when storage in [nil, :date],
+    do: Date.to_iso8601(value)
 
   defp to_wire(%DateTime{} = value, storage, _constraints)
-       when storage in [:utc_datetime, :utc_datetime_usec],
+       when storage in [nil, :utc_datetime, :utc_datetime_usec],
        do: DateTime.to_iso8601(value)
 
   defp to_wire(%NaiveDateTime{} = value, storage, _constraints)
-       when storage in [:naive_datetime, :naive_datetime_usec],
+       when storage in [nil, :naive_datetime, :naive_datetime_usec],
        do: NaiveDateTime.to_iso8601(value)
 
-  defp to_wire(%Time{} = value, storage, _constraints) when storage in [:time, :time_usec],
+  defp to_wire(%Time{} = value, storage, _constraints) when storage in [nil, :time, :time_usec],
     do: Time.to_iso8601(value)
 
   defp to_wire(%Decimal{} = value, :decimal, _constraints), do: Decimal.to_string(value)
   defp to_wire(%Vector{} = value, :vector, _constraints), do: Vector.to_list(value)
-  defp to_wire(value, :duration, _constraints), do: apply(Duration, :to_iso8601, [value])
+  defp to_wire(value, :duration, _constraints), do: Duration.to_iso8601(value)
 
   defp to_wire(%Range{} = value, :range, constraints) do
     value |> Map.from_struct() |> convert_bounds(constraints, &to_wire/3)
@@ -148,11 +169,17 @@ defmodule AshAge.Type.Cast do
 
     case Ash.Type.cast_stored(type, native, constraints) do
       {:ok, casted} -> casted
-      _ -> raise ArgumentError
+      _ -> raise ArgumentError, @load_error
     end
   rescue
-    _ -> raise ArgumentError, "could not load graph property from its Ash storage type"
+    _ -> reraise ArgumentError, @load_error, Enum.map(__STACKTRACE__, &without_arguments/1)
   end
+
+  # Failure frames can carry the original callback arguments.
+  defp without_arguments({module, function, args, location}) when is_list(args),
+    do: {module, function, length(args), location}
+
+  defp without_arguments(frame), do: frame
 
   defp from_wire(nil, _storage, _constraints), do: nil
 

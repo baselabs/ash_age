@@ -33,6 +33,22 @@ defmodule AshAge.Integration.RlsIsolationTest do
     end)
   end
 
+  test "literal quote characters are part of the tenant discriminator" do
+    with_rls_doc(fn ->
+      tenant = ~s|"team"|
+
+      assert {:ok, _} =
+               cypher_query(
+                 @graph,
+                 "CREATE (n:Doc {tenant_id: $tenant}) RETURN n",
+                 %{"tenant" => tenant}
+               )
+
+      assert scoped_count(tenant) == 1
+      assert scoped_count("team") == 0
+    end)
+  end
+
   test "unset GUC is fail-closed (the <> '' guard) — blank/missing rows never leak" do
     with_rls_doc(fn ->
       in_role_txn(@role, fn ->
@@ -73,12 +89,6 @@ defmodule AshAge.Integration.RlsIsolationTest do
     end)
   end
 
-  # Case A — the PUBLIC AshAge.with_tenant_rls/4 live (deferred from Task 7).
-  # Proves the public wrapper actually gates a raw read under RLS on the SAME
-  # pinned connection as the SET LOCAL ROLE. The wrapper opens its OWN
-  # repo.transaction; running it inside an outer TestRepo.transaction that first
-  # SET LOCAL ROLEs makes the inner txn a savepoint on that pinned connection, so
-  # the non-superuser role carries into the wrapper's nested transaction.
   test "AshAge.with_tenant_rls/4 (public) RLS-scopes a raw read on the role-pinned connection" do
     with_rls_doc(fn ->
       {:ok, {n1, n2, blank}} =

@@ -92,66 +92,79 @@ defmodule AshAge.ManualRelationships.Traverse do
     {edge_label, direction, min_depth, max_depth}
   end
 
-  defp do_load(
+  defp do_load(records, context, source, dest, card, options) do
+    case resolve_scope(source, dest, context) do
+      {:ok, graph, tenant_scope, source_tenant} ->
+        load_scope(
+          records,
+          context,
+          source,
+          dest,
+          card,
+          options,
+          {graph, tenant_scope, source_tenant}
+        )
+
+      {:error, _} = error ->
+        {error, 0}
+    end
+  end
+
+  defp load_scope(
          records,
          context,
          source,
          dest,
          card,
-         {edge_label, direction, min_depth, max_depth}
+         {edge_label, direction, min_depth, max_depth},
+         {graph, {tenant_attr, tenant}, source_tenant}
        ) do
-    with {:ok, graph, {tenant_attr, tenant}, source_tenant} <-
-           resolve_scope(source, dest, context) do
-      src_pkey = Ash.Resource.Info.primary_key(source)
-      src_types = Info.attribute_types(source)
-      dest_pkey = Ash.Resource.Info.primary_key(dest)
-      ids = Enum.uniq(Enum.map(records, &encode_id(&1, source, src_pkey, src_types)))
+    src_pkey = Ash.Resource.Info.primary_key(source)
+    src_types = Info.attribute_types(source)
+    dest_pkey = Ash.Resource.Info.primary_key(dest)
+    ids = Enum.uniq(Enum.map(records, &encode_id(&1, source, src_pkey, src_types)))
 
-      spec = %{
-        direction: direction,
-        edge_label: edge_label,
-        min_depth: min_depth,
-        max_depth: max_depth,
-        src_label: Info.label(source),
-        dest_label: Info.label(dest),
-        src_pkey: Enum.map(src_pkey, &Info.property(source, &1)),
-        dest_pkey: Enum.map(dest_pkey, &Info.property(dest, &1)),
-        tenant_attr: tenant_attr,
-        tenant: tenant,
-        per_hop_scope?: not is_nil(tenant_attr),
-        ids: ids
-      }
+    spec = %{
+      direction: direction,
+      edge_label: edge_label,
+      min_depth: min_depth,
+      max_depth: max_depth,
+      src_label: Info.label(source),
+      dest_label: Info.label(dest),
+      src_pkey: Enum.map(src_pkey, &Info.property(source, &1)),
+      dest_pkey: Enum.map(dest_pkey, &Info.property(dest, &1)),
+      tenant_attr: tenant_attr,
+      tenant: tenant,
+      per_hop_scope?: not is_nil(tenant_attr),
+      ids: ids
+    }
 
-      {cypher, params} = build_traverse(spec)
-      execution = Info.execution(source, Map.get(context, :source_context))
+    {cypher, params} = build_traverse(spec)
+    execution = Info.execution(source, Map.get(context, :source_context))
 
-      result =
-        DataLayer.with_rls(source, source_tenant, execution, fn ->
-          DataLayer.build_and_query(
-            execution,
-            graph,
-            cypher,
-            params,
-            :read,
-            return_types(src_pkey, dest_pkey)
-          )
-        end)
-        |> DataLayer.unwrap_rls(source)
+    result =
+      DataLayer.with_rls(source, source_tenant, execution, fn ->
+        DataLayer.build_and_query(
+          execution,
+          graph,
+          cypher,
+          params,
+          :read,
+          return_types(src_pkey, dest_pkey)
+        )
+      end)
+      |> DataLayer.unwrap_rls(source)
 
-      case result do
-        {:ok, %{rows: rows}} ->
-          sources_by_destination =
-            candidate_keys(rows, src_pkey, src_types, dest_pkey, Info.attribute_types(dest))
+    case result do
+      {:ok, %{rows: rows}} ->
+        sources_by_destination =
+          candidate_keys(rows, src_pkey, src_types, dest_pkey, Info.attribute_types(dest))
 
-          result = load_destinations(sources_by_destination, dest_pkey, card, context)
-          {result, length(rows)}
+        result = load_destinations(sources_by_destination, dest_pkey, card, context)
+        {result, length(rows)}
 
-        {:error, _} = error ->
-          {error, 0}
-      end
-    else
-      # fail-closed graph/tenant resolution short-circuit — no rows transferred.
-      {:error, _} = error -> {error, 0}
+      {:error, _} = error ->
+        {error, 0}
     end
   end
 
