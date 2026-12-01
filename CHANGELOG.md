@@ -25,6 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Discover installer repos from Ecto declarations and configuration. Accept `--repo` to select
+  the target and report unresolved selections as Igniter issues.
+
+- Compose existing repo connection hooks with AGE session setup during installation.
+
+- Register agtype in existing Postgrex types definitions while preserving their extensions and options.
+
+- Preserve the host's configured Ash string-length basis during installation.
+
+- Generate an AGE migration for each selected Ecto repo, with identity indexes in the resource's repo.
+
+- Accept Ecto's `--no-compile` and `--no-deps-check` flags when generating AGE migrations.
+
+- Honor `:ecto_sql`'s configured `:migration_module` in both AGE migration templates.
+
 - Use Ash errors for invalid pagination, record matching, and stored property conversion.
 - Report invalid identity declarations as Spark DSL errors and reject unknown index options.
 

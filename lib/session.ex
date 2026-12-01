@@ -29,6 +29,8 @@ defmodule AshAge.Session do
 
   @search_path ~s(public, ag_catalog, "$user")
 
+  @typep connection_hook :: nil | (DBConnection.t() -> term()) | {module(), atom(), list()}
+
   @doc """
   Sets up an AGE-ready session on the given database connection.
 
@@ -40,6 +42,23 @@ defmodule AshAge.Session do
     setup_search_path(conn)
     load_age_extension(conn)
     :ok
+  end
+
+  @doc """
+  Runs an existing DBConnection hook, then sets up the AGE session.
+
+  The connection is passed as the first argument to an MFA hook. A function
+  hook receives the connection directly. A `nil` hook skips the first step.
+  """
+  @spec setup(DBConnection.t(), connection_hook()) :: :ok
+  def setup(conn, after_connect) do
+    case after_connect do
+      nil -> :ok
+      hook when is_function(hook, 1) -> hook.(conn)
+      {module, function, args} -> apply(module, function, [conn | args])
+    end
+
+    setup(conn)
   end
 
   defp setup_search_path(conn) do

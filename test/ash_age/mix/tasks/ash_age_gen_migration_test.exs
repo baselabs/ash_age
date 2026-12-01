@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   import Ash.Expr
 
@@ -11,6 +11,14 @@ defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
   alias Mix.Tasks.AshAge.Gen.Migration
   alias Spark.Error.DslError
   alias Spark.Options.ValidationError
+
+  defmodule FirstRepo do
+    use Ecto.Repo, otp_app: :ash_age, adapter: Ecto.Adapters.Postgres
+  end
+
+  defmodule SecondRepo do
+    use Ecto.Repo, otp_app: :ash_age, adapter: Ecto.Adapters.Postgres
+  end
 
   defmodule Account do
     use Ash.Resource,
@@ -21,7 +29,7 @@ defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
     age do
       graph :accounts
       label :Account
-      repo AshAge.TestRepo
+      repo FirstRepo
     end
 
     multitenancy do
@@ -104,6 +112,113 @@ defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
              Identity.indexes(Account, :accounts, if_not_exists: true),
              &(&1.create =~ "CREATE UNIQUE INDEX IF NOT EXISTS")
            )
+  end
+
+  describe "run/1" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      on_exit(fn -> File.rm_rf!(tmp_dir) end)
+      priv = Path.relative_to_cwd(tmp_dir)
+      put_config(:ash_age, FirstRepo, priv: Path.join(priv, "first"))
+      put_config(:ash_age, SecondRepo, priv: Path.join(priv, "second"))
+      :ok
+    end
+
+    test "uses the configured Ecto migration module in both AGE templates" do
+      put_config(:ecto_sql, :migration_module, CustomMigration)
+
+      assert [identity_file] =
+               Migration.run([
+                 "enforce_accounts",
+                 "-r",
+                 inspect(FirstRepo),
+                 "--resource",
+                 inspect(Account),
+                 "--no-compile",
+                 "--no-deps-check"
+               ])
+
+      assert [plain_file] =
+               Migration.run([
+                 "create_account_graph",
+                 "-r",
+                 inspect(FirstRepo),
+                 "--no-compile",
+                 "--no-deps-check"
+               ])
+
+      identity = File.read!(identity_file)
+      assert identity =~ "use #{inspect(CustomMigration)}"
+      assert identity =~ ~s|create_age_graph("accounts")|
+      assert identity =~ "CREATE UNIQUE INDEX"
+
+      plain = File.read!(plain_file)
+      assert plain =~ "use #{inspect(CustomMigration)}"
+      assert plain =~ "import AshAge.Migration"
+      assert plain =~ "def down do"
+    end
+
+    test "generates a migration for each explicit repo and routes resources to their repo" do
+      assert [first, second] =
+               Migration.run([
+                 "enforce_accounts",
+                 "-r",
+                 inspect(FirstRepo),
+                 "-r",
+                 inspect(SecondRepo),
+                 "--resource",
+                 inspect(Account),
+                 "--no-compile",
+                 "--no-deps-check"
+               ])
+
+      assert Path.basename(first) == Path.basename(second)
+      assert first =~ "/first/migrations/"
+      assert second =~ "/second/migrations/"
+      assert File.read!(first) =~ "CREATE UNIQUE INDEX"
+      assert File.read!(second) =~ "defmodule #{inspect(SecondRepo)}.Migrations.EnforceAccounts"
+      refute File.read!(second) =~ "CREATE UNIQUE INDEX"
+    end
+
+    test "generates migrations for all configured repos when no repo is passed" do
+      put_config(:ash_age, :ecto_repos, [FirstRepo, SecondRepo])
+
+      assert [first, second] = Migration.run(["create_graph", "--no-compile", "--no-deps-check"])
+
+      assert File.read!(first) =~ "defmodule #{inspect(FirstRepo)}.Migrations.CreateGraph"
+      assert File.read!(second) =~ "defmodule #{inspect(SecondRepo)}.Migrations.CreateGraph"
+    end
+
+    test "rejects a shared migrations directory before writing files", %{tmp_dir: tmp_dir} do
+      assert_raise Mix.Error, ~r/separate migrations directory/, fn ->
+        Migration.run([
+          "create_graph",
+          "-r",
+          inspect(FirstRepo),
+          "-r",
+          inspect(SecondRepo),
+          "--migrations-path",
+          tmp_dir,
+          "--no-compile",
+          "--no-deps-check"
+        ])
+      end
+
+      assert File.ls!(tmp_dir) == []
+    end
+  end
+
+  defp put_config(app, key, value) do
+    previous = Application.fetch_env(app, key)
+    Application.put_env(app, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(app, key, value)
+        :error -> Application.delete_env(app, key)
+      end
+    end)
   end
 
   defp identity_statement(statements, name) do

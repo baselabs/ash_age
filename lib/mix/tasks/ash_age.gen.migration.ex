@@ -18,10 +18,19 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
   ## Options
 
-  - `-r`, `--repo` — The repo to generate the migration for
+  - `-r`, `--repo` — The repo to generate the migration for (repeatable).
+    Defaults to the application's configured Ecto repos.
   - `--migrations-path` — Custom path for the migration file
+  - `--no-compile` — Skip compiling the application
+  - `--no-deps-check` — Skip checking dependencies
   - `--resource` — An AshAge resource module (repeatable). Generate its label and identity indexes.
   - `--graph` — Graph for a context-multitenant resource (repeat for each existing tenant graph).
+
+  Each selected repo needs its own migrations directory. Resource declarations
+  are generated into the migration for the repo that the resource uses.
+
+  Set `config :ecto_sql, migration_module: MyApp.CustomMigration` to use a
+  custom migration module.
 
   ## Examples
 
@@ -42,33 +51,59 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
   alias AshAge.Identity
   alias AshAge.Migration
 
+  @switches [
+    repo: [:string, :keep],
+    migrations_path: :string,
+    no_compile: :boolean,
+    no_deps_check: :boolean,
+    resource: [:string, :keep],
+    graph: [:string, :keep]
+  ]
+
   @impl Mix.Task
-  # The operator supplies one validated migration name to this local Mix task.
-  # sobelow_skip ["DOS.ModuleConcat"]
   def run(args) do
     no_umbrella!("ash_age.gen.migration")
 
     {opts, parsed} =
-      OptionParser.parse!(args,
-        strict: [repo: :string, migrations_path: :string, resource: :keep, graph: :keep],
-        aliases: [r: :repo]
-      )
+      OptionParser.parse!(args, strict: @switches, aliases: [r: :repo])
 
     [name] = validate_args!(parsed)
     validate_migration_name!(name)
 
     repos = parse_repo(args)
-    repo = List.first(repos)
-    ensure_repo(repo, args)
+    Enum.each(repos, &ensure_repo(&1, args))
 
-    path = opts[:migrations_path] || source_repo_priv(repo, "migrations")
-    check_for_duplicate!(path, name)
+    paths =
+      Enum.map(repos, fn repo ->
+        opts[:migrations_path] || Path.join(Mix.EctoSQL.source_repo_priv(repo), "migrations")
+      end)
 
-    file =
-      Path.join(path, "#{timestamp()}_#{name}.exs")
+    if length(Enum.uniq_by(paths, &Path.expand/1)) != length(paths) do
+      Mix.raise("each repo needs a separate migrations directory")
+    end
 
+    targets_by_repo = targets_by_repo(opts, repos)
+    version = timestamp()
+
+    repos
+    |> Enum.zip(paths)
+    |> Enum.map(fn {repo, path} ->
+      check_for_duplicate!(path, name)
+      file = Path.join(path, "#{version}_#{name}.exs")
+      {file, source_for_repo(repo, name, Map.get(targets_by_repo, repo, []))}
+    end)
+    |> Enum.map(fn {file, source} -> write_migration(file, source) end)
+  end
+
+  # The operator supplies one validated migration name to this local Mix task.
+  # sobelow_skip ["DOS.ModuleConcat"]
+  defp source_for_repo(repo, name, targets) do
     mod = Module.concat([repo, Migrations, Macro.camelize(name)])
-    create_file(file, migration_source(mod, targets(opts, repo)))
+    migration_source(mod, targets)
+  end
+
+  defp write_migration(file, source) do
+    create_file(file, source)
 
     if open?(file) do
       Mix.shell().info("""
@@ -78,6 +113,8 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
           $ mix ecto.migrate
       """)
     end
+
+    file
   end
 
   @doc false
@@ -94,7 +131,7 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
     identity_migration_template(mod: mod, targets: targets)
   end
 
-  defp targets(opts, repo) do
+  defp targets_by_repo(opts, repos) do
     resources = Keyword.get_values(opts, :resource)
     graphs = opts |> Keyword.get_values(:graph) |> Enum.uniq()
 
@@ -102,28 +139,39 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
     resources
     |> Enum.uniq()
-    |> Enum.flat_map(&resource_targets(&1, repo, graphs))
+    |> Enum.map(&load_resource!(&1, repos))
+    |> Enum.group_by(&Info.repo/1)
+    |> Map.new(fn {repo, resources} ->
+      {repo, Enum.flat_map(resources, &resource_targets(&1, graphs))}
+    end)
   end
 
   # Resource modules already exist in the compiled host application.
-  defp resource_targets(name, repo, graphs) do
+  defp load_resource!(name, repos) do
     resource = Module.safe_concat([name])
 
     unless Code.ensure_loaded?(resource) and ResourceInfo.resource?(resource) and
-             ResourceInfo.data_layer(resource) == DataLayer and Info.repo(resource) == repo do
-      Mix.raise("#{name} must be an AshAge resource using #{inspect(repo)}")
+             ResourceInfo.data_layer(resource) == DataLayer and Info.repo(resource) in repos do
+      Mix.raise("#{name} must be an AshAge resource using one of #{inspect(repos)}")
     end
 
+    resource
+  rescue
+    ArgumentError ->
+      Mix.raise("could not load the compiled resource #{name}")
+  end
+
+  defp resource_targets(resource, graphs) do
     if ResourceInfo.multitenancy_strategy(resource) == :context do
-      if graphs == [], do: Mix.raise("supply --graph for each tenant graph of #{name}")
+      if graphs == [] do
+        Mix.raise("supply --graph for each tenant graph of #{inspect(resource)}")
+      end
+
       Enum.map(graphs, &{resource, &1})
     else
       if graphs != [], do: Mix.raise("--graph is only accepted for context-multitenant resources")
       [{resource, Info.graph(resource)}]
     end
-  rescue
-    ArgumentError ->
-      Mix.raise("could not load the compiled resource #{name}")
   end
 
   @doc false
@@ -165,9 +213,11 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
     end
   end
 
-  defp source_repo_priv(repo, path) do
-    priv = Mix.EctoSQL.source_repo_priv(repo)
-    Path.join(priv, path)
+  defp migration_module do
+    case Application.get_env(:ecto_sql, :migration_module, Ecto.Migration) do
+      module when is_atom(module) -> module
+      other -> Mix.raise("Expected :migration_module to be a module, got: #{inspect(other)}")
+    end
   end
 
   defp timestamp do
@@ -180,7 +230,7 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
   embed_template(:migration, """
   defmodule <%= inspect @mod %> do
-    use Ecto.Migration
+    use <%= inspect migration_module() %>
     import AshAge.Migration
 
     def up do
@@ -206,7 +256,7 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
   embed_template(:identity_migration, """
   defmodule <%= inspect @mod %> do
-    use Ecto.Migration
+    use <%= inspect migration_module() %>
     import AshAge.Migration, only: [create_age_graph: 1, create_vertex_label: 2]
 
     def up do

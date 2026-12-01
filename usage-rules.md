@@ -27,10 +27,10 @@ end
 **Important:**
 - Repo must define a Postgrex types module with `AshAge.Postgrex.AgtypeExtension` and set `types:` in config
 - Graph must exist in PostgreSQL (create via migration or `mix ash_age.gen.migration`)
-- Repo must have `after_connect: {AshAge.Session, :setup, []}` in config. `Session.setup/1` is a connection hook: it takes the raw DBConnection, not a repo
+- Repo must call `AshAge.Session.setup/1` from its connection hook. The function takes the raw DBConnection.
 - Search path must include `ag_catalog` and `public` (Session.setup handles this)
 - Session.setup sets search_path to: `public, ag_catalog, "$user"` — this order prevents `ag_catalog.schema_migrations` from shadowing Ecto's `public.schema_migrations`
-- Run `mix ash_age.install` to write the setup wiring (with Igniter) or print it (without)
+- Run `mix ash_age.install` to write the setup wiring with Igniter or print the manual instructions without it. Pass `--repo MyApp.GraphStore` when multiple Ecto repos are available. The installer keeps existing connection hooks, Postgrex type settings, and Ash's string-length basis.
 - Run `mix ash_age.verify` to check your database configuration
 
 ## Query Operations

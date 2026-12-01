@@ -65,11 +65,11 @@ Then let the installer wire everything (with [Igniter](https://hex.pm/packages/i
 $ mix igniter.install ash_age
 ```
 
-That writes the Postgrex types module (agtype registration), your Repo's
-`after_connect: {AshAge.Session, :setup, []}` + `types:` config, and the
-`config :ash, default_string_length_count: :codepoints` basis ash ≥ 3.33
-requires — then prints the migration + database next steps. Without Igniter,
-`mix ash_age.install` prints the same steps as copy-pasteable instructions.
+The installer finds your Ecto repo, registers agtype in its Postgrex types
+definition, and adds AGE session setup after any existing connection hook.
+It defaults Ash's string-length basis to `:codepoints` when the project has
+no setting. If the project has several repos, pass `--repo MyApp.GraphStore`.
+Without Igniter, `mix ash_age.install` prints manual setup instructions.
 
 ### Compatibility
 
@@ -400,7 +400,7 @@ metadata catalog.
 ## Mix Tasks
 
 - **`mix ash_age.install`**: Write the setup wiring with Igniter, or print step-by-step instructions without it
-- **`mix ash_age.gen.migration NAME`**: Generate a timestamped AGE migration. Pass `--resource MyApp.Entity` to include identity indexes.
+- **`mix ash_age.gen.migration NAME`**: Generate a timestamped AGE migration per repo. Repeat `-r MyApp.Repo` to select repos, or use the configured Ecto repos by default. Pass `--resource MyApp.Entity` to include identity indexes in the resource's repo.
 - **`mix ash_age.verify`**: Verify AGE extension, search_path, and graph existence
 
 ## Development
