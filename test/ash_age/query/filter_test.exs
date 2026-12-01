@@ -26,7 +26,7 @@ defmodule AshAge.Query.FilterTest do
 
   alias Ash.Query.Ref
 
-  defp q, do: %Query{resource: __MODULE__, graph: :g, label: :L, repo: __MODULE__, params: %{}}
+  defp q, do: %Query{graph: :g, label: :L, repo: __MODULE__, params: %{}}
 
   defp ref(name), do: %Ref{attribute: %{name: name}}
 
@@ -179,7 +179,7 @@ defmodule AshAge.Query.FilterTest do
     end
   end
 
-  describe "binary-storage attribute encoding (S7)" do
+  describe "binary-storage attribute encoding" do
     test "eq on a binary-storage attribute sends the tagged form" do
       raw = <<0, 255, 1>>
 

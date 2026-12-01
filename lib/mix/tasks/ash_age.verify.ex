@@ -196,7 +196,8 @@ defmodule Mix.Tasks.AshAge.Verify do
   defp resource_derived_args(resource, guc) do
     graph = to_string(AshAge.DataLayer.Info.graph(resource))
     label = to_string(AshAge.DataLayer.Info.label(resource))
-    prop = AshAge.DataLayer.Info.property(resource, Ash.Resource.Info.multitenancy_attribute(resource))
+    attribute = Ash.Resource.Info.multitenancy_attribute(resource)
+    prop = AshAge.DataLayer.Info.property(resource, attribute)
     {graph, label, prop, guc}
   end
 

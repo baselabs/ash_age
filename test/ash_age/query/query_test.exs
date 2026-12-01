@@ -7,7 +7,7 @@ defmodule AshAge.QueryTest do
   alias AshAge.Query
 
   defp query(fields \\ []) do
-    struct(%Query{resource: __MODULE__, graph: :g, label: :Person, repo: __MODULE__}, fields)
+    struct(%Query{graph: :g, label: :Person, repo: __MODULE__}, fields)
   end
 
   describe "to_cypher/1" do

@@ -21,7 +21,7 @@ defmodule AshAge.NeverInterpolateTest do
 
   @secret "SUPER-SECRET-VALUE-42"
 
-  defp q, do: %Query{resource: __MODULE__, graph: :g, label: :L, repo: __MODULE__, params: %{}}
+  defp q, do: %Query{graph: :g, label: :L, repo: __MODULE__, params: %{}}
   defp ref(name), do: %Ref{attribute: %{name: name}}
 
   test "an equality filter value appears only in the $1 params, never in the SQL body" do

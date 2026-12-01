@@ -166,7 +166,8 @@ defmodule AshAge.Query.Filter do
     with :ok <- require_literal(value, @string_predicates[mod], attr),
          :ok <- string_predicate_case_sensitive(mod, attr, value) do
       {query, right} = operand(query, cast_value(value, attr), source)
-      {:ok, query, comparison(prop_ref(attr, query, source), @string_predicates[mod], right, source)}
+      left = prop_ref(attr, query, source)
+      {:ok, query, comparison(left, @string_predicates[mod], right, source)}
     end
   end
 
