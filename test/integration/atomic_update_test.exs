@@ -109,16 +109,17 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     end
   end
 
-  test "a bulk no-op returns the matched slice unchanged" do
+  test "a bulk no-op returns the matched slice with nulls ordered first" do
     with_graph(:itest_atomic_update, fn ->
       Ash.create!(Counter, %{count: 1, name: "included"})
-      expected = Ash.create!(Counter, %{count: 2, name: "included"})
-      Ash.create!(Counter, %{count: 3, name: "excluded"})
+      expected = Ash.create!(Counter, %{count: 2})
+      Ash.create!(Counter, %{count: 3, name: "included"})
+      Ash.create!(Counter, %{count: 4, name: "excluded"})
 
       query =
         Counter
-        |> Ash.Query.filter(name == "included")
-        |> Ash.Query.sort(count: :desc)
+        |> Ash.Query.filter(count < 4)
+        |> Ash.Query.sort(name: :asc_nils_first, count: :desc)
         |> Ash.Query.limit(1)
 
       assert %Ash.BulkResult{status: :success, records: [matched]} =

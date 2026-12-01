@@ -115,18 +115,19 @@ defmodule AshAge.Integration.DestroyQueryTest do
       end)
     end
 
-    test "returns exactly the vertices deleted by a sorted and limited query" do
+    test "returns only the vertex deleted after sorting nulls and applying the slice" do
       with_graph(:itest_destroy_query, fn ->
         {:ok, low} = create(Thing, %{status: "active", value: 1})
         {:ok, middle} = create(Thing, %{status: "active", value: 2})
         {:ok, high} = create(Thing, %{status: "active", value: 3})
+        {:ok, missing} = create(Thing, %{status: "active"})
         {:ok, archived} = create(Thing, %{status: "archived", value: 4})
 
         query =
           Thing
           |> Ash.Query.for_read(:read)
           |> Ash.Query.filter(status == "active")
-          |> Ash.Query.sort(value: :desc)
+          |> Ash.Query.sort(value: :desc_nils_last)
           |> Ash.Query.offset(1)
           |> Ash.Query.limit(1)
 
@@ -149,7 +150,7 @@ defmodule AshAge.Integration.DestroyQueryTest do
         assert statement =~ "DETACH DELETE n RETURN n"
 
         remaining = Thing |> Ash.read!() |> Enum.map(& &1.id) |> MapSet.new()
-        assert remaining == MapSet.new([low.id, high.id, archived.id])
+        assert remaining == MapSet.new([low.id, high.id, missing.id, archived.id])
       end)
     end
   end

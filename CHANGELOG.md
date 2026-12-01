@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Honor Ash's null ordering in reads, keyset pagination, and bounded mutations.
+
 - Resolve attribute tenants through `Ash.ToTenant` and the resource's `parse_attribute` before
   binding the discriminator in bulk updates, edge hooks, and traversal or setting its RLS
   session value. Existing Ash-written discriminator values require no rewrite. For each existing

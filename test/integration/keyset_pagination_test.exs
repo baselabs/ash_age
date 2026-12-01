@@ -38,7 +38,7 @@ defmodule AshAge.Integration.KeysetPaginationTest do
 
     attributes do
       uuid_primary_key :id
-      attribute :rank, :integer, allow_nil?: false, public?: true
+      attribute :rank, :integer, public?: true
       attribute :name, :string, public?: true
     end
 
@@ -73,6 +73,31 @@ defmodule AshAge.Integration.KeysetPaginationTest do
   defp ranks(page), do: Enum.map(page.results, & &1.rank)
 
   defp keyset_of(record), do: record.__metadata__[:keyset]
+
+  test "orders nulls on reads and across keyset page boundaries" do
+    with_graph(:itest_keyset, fn ->
+      for rank <- [2, nil, 1], do: Ash.create!(Ranked, %{rank: rank})
+
+      for {direction, expected} <- [
+            asc: [1, 2, nil],
+            asc_nils_first: [nil, 1, 2],
+            asc_nils_last: [1, 2, nil],
+            desc: [nil, 2, 1],
+            desc_nils_first: [nil, 2, 1],
+            desc_nils_last: [2, 1, nil]
+          ] do
+        query = Ash.Query.sort(Ranked, rank: direction)
+        assert ranks(Ash.read!(query, page: [limit: 3])) == expected
+
+        first = Ash.read!(query, page: [limit: 1])
+        second = Ash.read!(query, page: [limit: 2, after: keyset_of(hd(first.results))])
+        prior = Ash.read!(query, page: [limit: 1, before: keyset_of(hd(second.results))])
+
+        assert ranks(first) ++ ranks(second) == expected
+        assert ranks(prior) == Enum.take(expected, 1)
+      end
+    end)
+  end
 
   test "keyset pagination walks the full set in sort order via page: [after: ...]" do
     with_graph(

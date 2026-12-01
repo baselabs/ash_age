@@ -27,12 +27,12 @@ defmodule AshAge.QueryTest do
       assert cypher =~ "ORDER BY n.`name` ASC, n.`age` DESC"
     end
 
-    test "ORDER BY treats any :desc* direction as DESC and backtick-quotes fields" do
-      # :desc_nils_first/_last are descending variants (AGE has no NULLS syntax) —
-      # map to DESC, not ASC (else a sorted+limited mutation selects the reversed
-      # slice). A keyword field name (`count`) is backtick-quoted.
-      {cypher, _} = Query.to_cypher(query(sort: [{:count, :desc_nils_first}]))
-      assert cypher =~ "ORDER BY n.`count` DESC"
+    test "ranks nulls before comparing a property's value and the next sort field" do
+      {cypher, _} = Query.to_cypher(query(sort: [count: :desc_nils_last, name: :asc_nils_first]))
+
+      assert cypher =~
+               "ORDER BY CASE WHEN n.`count` IS NULL THEN 1 ELSE 0 END, n.`count` DESC, " <>
+                 "CASE WHEN n.`name` IS NULL THEN 0 ELSE 1 END, n.`name` ASC"
     end
 
     test "renders SKIP and LIMIT for integer offset/limit" do

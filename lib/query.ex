@@ -37,7 +37,7 @@ defmodule AshAge.Query do
           limit: non_neg_integer() | nil,
           offset: non_neg_integer() | nil,
           filters: [String.t()],
-          sort: [{atom(), :asc | :desc}],
+          sort: [{atom(), Ash.Sort.sort_order()}],
           params: map(),
           aggregates: [Ash.Query.Aggregate.t()]
         }
@@ -261,22 +261,25 @@ defmodule AshAge.Query do
   defp build_order_by(query) do
     order =
       Enum.map_join(query.sort, ", ", fn {field, direction} ->
-        # Field names are interpolated into the cypher body — validate AND
-        # backtick-quote (a Cypher-keyword field like `count` collides with the
-        # count() aggregate, same as property refs elsewhere). Any `:desc*`
-        # direction is DESC (`:desc_nils_first`/`:desc_nils_last` are descending
-        # variants — AGE has no NULLS FIRST/LAST syntax, so map to DESC, NOT ASC).
-        field = resolve_property(query, field)
-
-        dir =
-          if is_atom(direction) and String.starts_with?(to_string(direction), "desc"),
-            do: "DESC",
-            else: "ASC"
-
-        "n.`#{field}` #{dir}"
+        sort_property("n.`#{resolve_property(query, field)}`", direction)
       end)
 
     ["ORDER BY " <> order]
+  end
+
+  # AGE's default null ordering agrees with PostgreSQL's. Explicit null ordering
+  # uses a separate sort key so tied nulls fall through to the next field.
+  defp sort_property(property, :asc), do: "#{property} ASC"
+  defp sort_property(property, :desc), do: "#{property} DESC"
+
+  defp sort_property(property, :asc_nils_first), do: null_order(property, 0, 1, "ASC")
+  defp sort_property(property, :asc_nils_last), do: null_order(property, 1, 0, "ASC")
+  defp sort_property(property, :desc_nils_first), do: null_order(property, 0, 1, "DESC")
+  defp sort_property(property, :desc_nils_last), do: null_order(property, 1, 0, "DESC")
+
+  defp null_order(property, null_rank, value_rank, direction) do
+    "CASE WHEN #{property} IS NULL THEN #{null_rank} ELSE #{value_rank} END, " <>
+      "#{property} #{direction}"
   end
 
   defp resolve_property(_query, nil), do: nil
