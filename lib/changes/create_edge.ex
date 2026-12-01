@@ -80,17 +80,11 @@ defmodule AshAge.Changes.CreateEdge do
   defp write_edges(_changeset, record, _resource, _edge, [], _props), do: {:ok, record}
 
   defp write_edges(changeset, record, resource, edge, dest_ids, props) do
-    case DataLayer.write_graph(resource, changeset) do
-      {:ok, graph} ->
-        tenant = EdgeCypher.tenant_spec(resource, edge, changeset)
-        src_key = EdgeCypher.source_key(resource, record)
-        dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
-        create_all(record, dest_ids, resource, edge, graph, src_key, props, tenant)
-
-      {:error, :tenant_required} ->
-        {:error,
-         InvalidRelationship.exception(relationship: edge.name, message: "tenant required")}
-    end
+    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant ->
+      src_key = EdgeCypher.source_key(resource, record)
+      dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
+      create_all(record, dest_ids, resource, edge, graph, src_key, props, tenant)
+    end)
   end
 
   # Value-free by construction: names the KEY only, never the value.
@@ -146,7 +140,7 @@ defmodule AshAge.Changes.CreateEdge do
 
   @doc false
   # Pure cypher builder -- unit-tested. `src_key` is a map of source PK field
-  # (string) => value. `tenant` is nil or {src_attr, dest_attr, value}.
+  # (string) => value. `tenant` is nil or {src_attr, dest_attr, src_value, dest_value}.
   def build_create(resource, edge, src_key, dest_id, props, tenant) do
     src_label = EdgeCypher.validated_label(resource)
     dest_label = EdgeCypher.validated_label(edge.destination)

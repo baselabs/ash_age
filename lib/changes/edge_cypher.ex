@@ -8,7 +8,11 @@ defmodule AshAge.Changes.EdgeCypher do
   # `tenant_where/1` would be a cross-tenant write hole). Same dependency level
   # as its callers (above the data layer): imports `Info` (L3) / `Migration` (L0).
 
+  alias Ash.Error.Changes.InvalidRelationship
+  alias Ash.Error.Invalid.TenantRequired
+  alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.Cypher.Parameterized
+  alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Migration
   alias AshAge.Type.Cast
@@ -96,54 +100,96 @@ defmodule AshAge.Changes.EdgeCypher do
   end
 
   @doc false
-  # For an `:attribute`-multitenant source, the
-  # `{src_attr, dest_attr, src_value, dest_value}` spec scoping BOTH endpoints
-  # by the tenant discriminator; `nil` otherwise. Each endpoint's VALUE is
-  # parsed by ITS OWN resource's `parse_attribute` (the source's parse fn for
-  # `a`, the destination's for `b`) — a single shared value would bind a
-  # source-parsed string against the destination's discriminator and, under
-  # differing parse fns, match a DIFFERENT tenant's destination rows.
-  def tenant_spec(resource, edge, changeset) do
-    if Ash.Resource.Info.multitenancy_strategy(resource) == :attribute do
-      dest = edge.destination
-      dest_attr = Ash.Resource.Info.multitenancy_attribute(dest)
+  def shared_storage?(source, destination) do
+    source_context? = ResourceInfo.multitenancy_strategy(source) == :context
+    dest_context? = ResourceInfo.multitenancy_strategy(destination) == :context
 
-      {Ash.Resource.Info.multitenancy_attribute(resource), dest_attr,
-       parse_tenant(resource, changeset.to_tenant),
-       if(dest_attr, do: parse_tenant(dest, changeset.to_tenant))}
-    else
-      nil
-    end
-  end
-
-  # Vertex-path parity (scope_to_tenant applies the same MFA): the scoping
-  # VALUE is the resource's parsed tenant, not the raw `to_tenant`. A nil
-  # tenant (a `global? true` / tenantless action) is NOT parsed — Ash itself
-  # skips parsing then, and a custom parse fn would crash on nil. A nil value
-  # matches nothing (fail-closed-empty), same envelope as the vertex path.
-  defp parse_tenant(_resource, nil), do: nil
-
-  defp parse_tenant(resource, tenant) do
-    {m, f, a} = Ash.Resource.Info.multitenancy_parse_attribute(resource)
-    apply(m, f, [tenant | a])
+    Ash.DataLayer.data_layer(destination) == DataLayer and
+      Info.repo(source) == Info.repo(destination) and
+      source_context? == dest_context? and
+      (source_context? or Info.graph(source) == Info.graph(destination))
   end
 
   @doc false
-  # Builds the tenant WHERE fragment. A non-multitenant destination (nil
-  # dest_attr) takes no destination clause. Returns `{clause, params}`.
+  def scoped_write(resource, edge, changeset, fun) do
+    dest = edge.destination
+
+    with true <- shared_storage?(resource, dest),
+         {:ok, src_attr, src_value} <- attribute_scope(resource, changeset.to_tenant),
+         dest_tenant = Ash.ToTenant.to_tenant(changeset.tenant, dest),
+         {:ok, dest_attr, dest_value} <- attribute_scope(dest, dest_tenant),
+         {:ok, graph} <- endpoint_graph(resource, changeset.to_tenant),
+         {:ok, ^graph} <- endpoint_graph(dest, dest_tenant),
+         {:ok, gucs} <- rls_settings(resource, src_value, dest, dest_value) do
+      scope = {src_attr, dest_attr, src_value, dest_value}
+      with_rls_settings(Info.repo(resource), gucs, fn -> fun.(graph, scope) end)
+    else
+      {:error, %TenantRequired{}} = error ->
+        error
+
+      _ ->
+        {:error,
+         InvalidRelationship.exception(
+           relationship: edge.name,
+           message: "edge endpoints must share one repo, graph and compatible tenant scope"
+         )}
+    end
+  end
+
+  defp endpoint_graph(resource, tenant) do
+    case DataLayer.write_graph(resource, %{to_tenant: tenant}) do
+      {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
+      {:ok, graph} -> {:ok, graph}
+    end
+  end
+
+  defp attribute_scope(resource, tenant) do
+    case ResourceInfo.multitenancy_strategy(resource) do
+      :attribute when is_nil(tenant) ->
+        {:error, TenantRequired.exception(resource: resource)}
+
+      :attribute ->
+        attr = ResourceInfo.multitenancy_attribute(resource)
+        spec = Map.fetch!(Info.attribute_types(resource), attr)
+        {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
+        value = apply(module, function, [tenant | args])
+        {:ok, attr, Cast.serialize_value(value, spec)}
+
+      _ ->
+        {:ok, nil, nil}
+    end
+  end
+
+  defp rls_settings(source, source_value, destination, destination_value) do
+    case {Info.rls_guc(source), Info.rls_guc(destination)} do
+      {nil, nil} -> {:ok, []}
+      {guc, nil} -> {:ok, [{guc, source_value}]}
+      {nil, guc} -> {:ok, [{guc, destination_value}]}
+      {guc, guc} when source_value == destination_value -> {:ok, [{guc, source_value}]}
+      {guc, guc} -> {:error, :incompatible_rls_settings}
+      {src, dest} -> {:ok, [{src, source_value}, {dest, destination_value}]}
+    end
+  end
+
+  defp with_rls_settings(_repo, [], fun), do: fun.()
+
+  defp with_rls_settings(repo, [{guc, value} | settings], fun) do
+    AshAge.with_tenant_rls(repo, guc, value, fn -> with_rls_settings(repo, settings, fun) end)
+  end
+
+  @doc false
   def tenant_where(nil), do: {"", %{}}
 
   def tenant_where({src_attr, dest_attr, src_value, dest_value}) do
-    src_attr = src_attr |> to_string() |> Migration.validate_identifier!()
-    dest = if dest_attr, do: dest_attr |> to_string() |> Migration.validate_identifier!()
+    {src, src_params} = tenant_condition("a", src_attr, "tenant", src_value)
+    {dest, dest_params} = tenant_condition("b", dest_attr, "dst_tenant", dest_value)
+    {src <> dest, Map.merge(src_params, dest_params)}
+  end
 
-    # Endpoint refs are backtick-quoted: a tenant discriminator named with a
-    # Cypher keyword (`count`, `label`) must not emit a bare ref (AGE syntax
-    # error), same discipline as Filter.prop_ref.
-    clause =
-      " AND a.`#{src_attr}` = $tenant" <>
-        if(dest, do: " AND b.`#{dest}` = $dst_tenant", else: "")
+  defp tenant_condition(_node, nil, _param, _value), do: {"", %{}}
 
-    {clause, %{"tenant" => src_value, "dst_tenant" => dest_value}}
+  defp tenant_condition(node, attr, param, value) do
+    attr = Migration.validate_identifier!(attr)
+    {" AND #{node}.`#{attr}` = $#{param}", %{param => value}}
   end
 end

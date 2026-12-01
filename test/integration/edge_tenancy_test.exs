@@ -12,7 +12,7 @@ defmodule AshAge.Integration.EdgeTenancyTest do
   the `MATCH (b) WHERE b.id = $dst` → 0 rows → `InvalidRelationship`.
 
   `:attribute` — one shared graph, row-level discriminator. `CreateEdge`'s
-  `tenant_spec/3` emits `AND a.org_id = $tenant AND b.org_id = $tenant`; a
+  `tenant_where/1` scopes both endpoint properties; a
   destination owned by another org is excluded by the `b.org_id = $tenant` clause
   → 0 rows → `InvalidRelationship`. THIS is the cross-tenant-edge tripwire.
   """
@@ -116,6 +116,44 @@ defmodule AshAge.Integration.EdgeTenancyTest do
         require_atomic?(false)
         argument(:link_id, :uuid)
         change({AshAge.Changes.CreateEdge, edge: :link, to: :link_id})
+      end
+    end
+  end
+
+  defmodule PlainNode do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:itest_s4_edge_attr)
+      repo(AshAge.TestRepo)
+      label(:PlainNode)
+
+      edge :link do
+        label(:LINK)
+        destination(AttrNode)
+      end
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+    end
+
+    actions do
+      defaults([:read, :create])
+
+      update :add_link do
+        require_atomic?(false)
+        argument(:link_id, :uuid, allow_nil?: false)
+        change({AshAge.Changes.CreateEdge, edge: :link, to: :link_id})
+      end
+
+      update :remove_link do
+        require_atomic?(false)
+        argument(:link_id, :uuid, allow_nil?: false)
+        change({AshAge.Changes.DestroyEdge, edge: :link, to: :link_id})
       end
     end
   end
@@ -282,6 +320,55 @@ defmodule AshAge.Integration.EdgeTenancyTest do
                  )
       end,
       vlabels: ["AttrNode"],
+      elabels: ["LINK"]
+    )
+  end
+
+  test "a global source can create and remove links only within the destination tenant" do
+    graph = "itest_s4_edge_attr"
+
+    with_graph(
+      graph,
+      fn ->
+        source = Ash.create!(PlainNode, %{})
+        inside = Ash.create!(AttrNode, %{name: "inside"}, tenant: @org_a)
+        outside = Ash.create!(AttrNode, %{name: "outside"}, tenant: @org_b)
+
+        assert {:error, %Ash.Error.Invalid{errors: errors}} =
+                 Ash.update(source, %{link_id: outside.id}, action: :add_link, tenant: @org_a)
+
+        assert Enum.any?(errors, &match?(%Ash.Error.Changes.InvalidRelationship{}, &1))
+
+        assert {:ok, %{num_rows: 0}} =
+                 cypher_query(graph, "MATCH (:PlainNode)-[r:LINK]->(:AttrNode) RETURN r")
+
+        assert {:ok, _} =
+                 Ash.update(source, %{link_id: inside.id}, action: :add_link, tenant: @org_a)
+
+        assert {:ok, %{num_rows: 1}} =
+                 cypher_query(
+                   graph,
+                   "MATCH (a:PlainNode), (b:AttrNode) " <>
+                     "WHERE a.`id` = $src AND b.`id` = $dst CREATE (a)-[r:LINK]->(b) RETURN r",
+                   %{"src" => source.id, "dst" => outside.id}
+                 )
+
+        assert {:error, %Ash.Error.Invalid{errors: errors}} =
+                 Ash.update(source, %{link_id: outside.id}, action: :remove_link, tenant: @org_a)
+
+        assert Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+        assert {:ok, _} =
+                 Ash.update(source, %{link_id: inside.id}, action: :remove_link, tenant: @org_a)
+
+        assert {:ok, %{num_rows: 1}} =
+                 cypher_query(
+                   graph,
+                   "MATCH (:PlainNode)-[:LINK]->(b:AttrNode) WHERE b.`id` = $dst RETURN b",
+                   %{"dst" => outside.id}
+                 )
+      end,
+      vlabels: ["PlainNode", "AttrNode"],
       elabels: ["LINK"]
     )
   end

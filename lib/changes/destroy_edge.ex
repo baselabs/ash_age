@@ -96,7 +96,7 @@ defmodule AshAge.Changes.DestroyEdge do
 
   @doc false
   # Pure cypher builder -- unit-tested. `src_key` is a map of source PK field
-  # (string) => value. `tenant` is nil or {src_attr, dest_attr, value}. Sets no
+  # (string) => value. `tenant` is nil or {src_attr, dest_attr, src_value, dest_value}. Sets no
   # properties (a delete): the RETURN column is `r`, the deleted edge.
   def build_destroy(resource, edge, src_key, dest_id, tenant) do
     src_label = EdgeCypher.validated_label(resource)
@@ -128,16 +128,10 @@ defmodule AshAge.Changes.DestroyEdge do
   defp destroy_with_targets(_changeset, _record, _resource, _edge, []), do: :ok
 
   defp destroy_with_targets(changeset, record, resource, edge, dest_ids) do
-    case DataLayer.write_graph(resource, changeset) do
-      {:ok, graph} ->
-        tenant = EdgeCypher.tenant_spec(resource, edge, changeset)
-        src_key = EdgeCypher.source_key(resource, record)
-        dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
-        destroy_all(record, dest_ids, resource, edge, graph, src_key, tenant)
-
-      {:error, :tenant_required} ->
-        {:error,
-         InvalidRelationship.exception(relationship: edge.name, message: "tenant required")}
-    end
+    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant ->
+      src_key = EdgeCypher.source_key(resource, record)
+      dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
+      destroy_all(record, dest_ids, resource, edge, graph, src_key, tenant)
+    end)
   end
 end

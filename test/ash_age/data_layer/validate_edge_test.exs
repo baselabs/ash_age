@@ -5,6 +5,50 @@ defmodule AshAge.DataLayer.ValidateEdgeTest do
 
   import Spark.Test, only: [assert_dsl_error: 2, refute_dsl_errors: 1]
 
+  defmodule Destination do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:ve_destination)
+      repo(AshAge.TestRepo)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+    end
+  end
+
+  test "rejects an edge whose destination belongs to another graph" do
+    error =
+      assert_dsl_error %Spark.Error.DslError{} do
+        defmodule Elixir.AshAge.DataLayer.ValidateEdgeTest.CrossGraph do
+          use Ash.Resource,
+            domain: AshAge.TestDomain,
+            validate_domain_inclusion?: false,
+            data_layer: AshAge.DataLayer
+
+          age do
+            graph(:ve_source)
+            repo(AshAge.TestRepo)
+
+            edge :rel do
+              label(:REL)
+              destination(Destination)
+            end
+          end
+
+          attributes do
+            uuid_primary_key(:id)
+          end
+        end
+      end
+
+    assert error.message =~ "edge endpoints must share one AGE repo and graph scope"
+  end
+
   test "compile fails when an edge label is not a valid AGE identifier" do
     error =
       assert_dsl_error %Spark.Error.DslError{} do

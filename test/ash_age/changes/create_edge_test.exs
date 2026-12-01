@@ -163,7 +163,7 @@ defmodule AshAge.Changes.CreateEdgeTest do
         data_layer: AshAge.DataLayer
 
       age do
-        graph(:unit_s7_edgeguard)
+        graph(:ce_tagged)
         repo(AshAge.TestRepo)
         sensitive([:ssn])
 
