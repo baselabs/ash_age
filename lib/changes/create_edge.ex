@@ -123,7 +123,7 @@ defmodule AshAge.Changes.CreateEdge do
         {:error, InvalidRelationship.exception(relationship: edge.name, message: message)}
 
       {:ok, {sql, pg_params}} ->
-        case SQL.query(Info.repo(resource), sql, pg_params) do
+        case SQL.query(Info.repo(resource), sql, pg_params, log: false, telemetry_event: false) do
           {:ok, %{num_rows: n}} when n >= 1 ->
             {:ok, :created}
 

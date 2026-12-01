@@ -4,6 +4,9 @@ defmodule AshAge.Integration.TelemetryTest do
   @moduletag :integration
 
   alias AshAge.Telemetry
+  alias Ecto.Adapters.SQL
+
+  require Ash.Query
 
   defmodule Thing do
     use Ash.Resource,
@@ -93,6 +96,46 @@ defmodule AshAge.Integration.TelemetryTest do
         :ok = thing |> Ash.Changeset.for_destroy(:destroy) |> Ash.destroy()
         assert_received {:tel, [:ash_age, :destroy, :stop], _, d_meta}
         assert_value_free(d_meta)
+      end,
+      vlabels: ["Thing"]
+    )
+  end
+
+  test "AGE reads emit structural telemetry without publishing SQL parameters or results" do
+    with_graph(
+      "itest_tel",
+      fn ->
+        {:ok, thing} = Ash.create(Thing, %{name: "stored value"})
+        attach([:read])
+
+        repo = AshAge.TestRepo
+        event = repo.config()[:telemetry_prefix] ++ [:query]
+        handler = make_ref()
+
+        :ok =
+          :telemetry.attach(
+            handler,
+            event,
+            fn _event, _measurements, metadata, pid ->
+              send(pid, {:repo_query, metadata.query})
+            end,
+            self()
+          )
+
+        try do
+          assert {:ok, _} = SQL.query(repo, "SELECT 1", [])
+          assert_received {:repo_query, "SELECT 1"}
+
+          assert {:ok, [%Thing{id: id}]} =
+                   Thing |> Ash.Query.filter(name == "stored value") |> Ash.read()
+
+          assert id == thing.id
+          assert {:ok, [%Thing{}]} = Ash.read(Thing)
+          assert_received {:tel, [:ash_age, :read, :stop], _, %{row_count: 1}}
+          refute_received {:repo_query, "SELECT * FROM ag_catalog.cypher(" <> _}
+        after
+          :telemetry.detach(handler)
+        end
       end,
       vlabels: ["Thing"]
     )

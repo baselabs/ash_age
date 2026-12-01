@@ -352,7 +352,7 @@ defmodule AshAge.DataLayer do
       else
         # static build has no params — nothing to encode, no rescue needed
         {sql, pg_params} = Parameterized.build_static(query.graph, cypher)
-        SQL.query(query.repo, sql, pg_params)
+        SQL.query(query.repo, sql, pg_params, log: false, telemetry_event: false)
       end
 
     case result do
@@ -2082,7 +2082,7 @@ defmodule AshAge.DataLayer do
   # build time, before the repo is touched).
   def build_and_query(repo, graph, cypher, params, return_types \\ [{:v, :agtype}]) do
     case Parameterized.safe_build(graph, cypher, params, return_types) do
-      {:ok, {sql, pg_params}} -> SQL.query(repo, sql, pg_params)
+      {:ok, {sql, pg_params}} -> SQL.query(repo, sql, pg_params, log: false, telemetry_event: false)
       {:error, :params_not_json_encodable} = error -> error
     end
   end
@@ -2277,7 +2277,10 @@ defmodule AshAge.DataLayer do
   # Runs inside repo.transaction: set the GUC on this pinned connection, then run
   # fun on the SAME backend. A set_config failure rolls back with a redacted error.
   defp set_rls_guc_then(guc, tenant, repo, fun) do
-    case SQL.query(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)]) do
+    case SQL.query(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)],
+           log: false,
+           telemetry_event: false
+         ) do
       {:ok, _} ->
         fun.()
 

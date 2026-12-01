@@ -147,7 +147,8 @@ defmodule AshAge do
 
       result =
         with {:ok, {sql, pg_params}} <- built,
-             {:ok, %{rows: rows}} <- SQL.query(repo, sql, pg_params) do
+             {:ok, %{rows: rows}} <-
+               SQL.query(repo, sql, pg_params, log: false, telemetry_event: false) do
           {:ok, Enum.map(rows, &decode_row(&1, cols))}
         else
           {:error, error} ->
@@ -188,7 +189,10 @@ defmodule AshAge do
     _ = AshAge.Migration.validate_guc!(guc)
 
     case repo.transaction(fn ->
-           SQL.query!(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)])
+           SQL.query!(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)],
+             log: false,
+             telemetry_event: false
+           )
            fun.()
          end) do
       {:ok, result} ->

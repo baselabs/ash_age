@@ -18,7 +18,7 @@ defmodule AshAge.Graph do
     WHERE name = $1
     """
 
-    case SQL.query(repo, query, [graph_name_str]) do
+    case SQL.query(repo, query, [graph_name_str], log: false, telemetry_event: false) do
       {:ok, %{rows: [[true]]}} -> true
       _ -> false
     end

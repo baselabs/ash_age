@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Corrected the ash_hooks webhooks guide to the ash_hooks API.
 - Ignore stored vertex properties for attributes declared in `skip`.
+- Keep AGE query parameters and results out of Ecto SQL logs and query telemetry.
 
 ### Security
 

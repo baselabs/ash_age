@@ -178,7 +178,9 @@ defmodule AshAge.ManualRelationships.Traverse do
   # the fun verbatim, so the behavior is byte-identical to pre-S6.
   defp scoped_query(source, tenant, repo, sql, pg_params) do
     DataLayer.unwrap_rls(
-      DataLayer.with_rls(source, tenant, repo, fn -> SQL.query(repo, sql, pg_params) end),
+      DataLayer.with_rls(source, tenant, repo, fn ->
+        SQL.query(repo, sql, pg_params, log: false, telemetry_event: false)
+      end),
       source
     )
   end
