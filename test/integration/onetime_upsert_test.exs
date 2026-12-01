@@ -31,7 +31,6 @@ defmodule AshAge.Integration.OnetimeUpsertTest do
   alias Ecto.Adapters.SQL
   alias Ecto.Adapters.SQL.Sandbox
   alias Mix.Tasks.AshOnetime.Gen.Migrations, as: GenerateMigrations
-  require Ash.Query
 
   @graph :itest_onetime
 
@@ -63,8 +62,7 @@ defmodule AshAge.Integration.OnetimeUpsertTest do
     # template and run through the real Ecto.Migrator — zero drift with the
     # shipped schema. DDL is not transactional: run unboxed, drop after.
     dir = Path.join(System.tmp_dir!(), "ash_age_onetime_#{System.unique_integer([:positive])}")
-    migrations_dir = Path.join(dir, "migrations")
-    File.mkdir_p!(migrations_dir)
+    File.mkdir_p!(dir)
 
     source =
       GenerateMigrations.render(TestRepo,
@@ -72,14 +70,16 @@ defmodule AshAge.Integration.OnetimeUpsertTest do
         partition_start: nil
       )
 
-    File.write!(Path.join(migrations_dir, "20260101000000_install_ash_onetime.exs"), source)
+    path = Path.join(dir, "20260101000000_install_ash_onetime.exs")
+    File.write!(path, source)
+    [{migration, _}] = Code.compile_file(path)
 
     # DDL + the migrator's internal checkouts cannot run under the sandbox's
     # manual mode: flip the repo to auto for the provisioning phase, back to
     # manual before the per-test owners start.
     Sandbox.mode(TestRepo, :auto)
 
-    Ecto.Migrator.run(TestRepo, migrations_dir, :up, all: true)
+    Ecto.Migrator.up(TestRepo, 20_260_101_000_000, migration)
     run_sql("SELECT ag_catalog.create_graph('itest_onetime')")
     run_sql("SELECT ag_catalog.create_vlabel('itest_onetime', 'Item')")
 
@@ -89,7 +89,7 @@ defmodule AshAge.Integration.OnetimeUpsertTest do
       Sandbox.mode(TestRepo, :auto)
 
       run_sql("SELECT ag_catalog.drop_graph('itest_onetime', true)")
-      Ecto.Migrator.run(TestRepo, migrations_dir, :down, all: true)
+      Ecto.Migrator.down(TestRepo, 20_260_101_000_000, migration)
 
       Sandbox.mode(TestRepo, :manual)
       File.rm_rf!(dir)
@@ -197,7 +197,7 @@ defmodule AshAge.Integration.OnetimeUpsertTest do
     with_real_connections(fn ->
       result =
         TestRepo.transaction(fn ->
-          {:execute, admission} =
+          {:execute, _admission} =
             AshOnetime.Transaction.idempotency(TestRepo,
               operation: {__MODULE__, :create_item},
               partition: "global",
