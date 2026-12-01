@@ -32,8 +32,19 @@ defmodule AshAge.Type.CastTest do
     end
 
     test "falls back to the vertex id when properties carry no id" do
-      attrs = Cast.vertex_to_resource_attrs(vertex(%{}, 42), %{}, %{})
+      attrs = Cast.vertex_to_resource_attrs(vertex(%{}, 42), %{id: "id"}, %{id: :integer})
       assert attrs == %{id: 42}
+    end
+
+    test "ignores stored properties excluded from the persisted attribute map" do
+      attrs =
+        Cast.vertex_to_resource_attrs(
+          vertex(%{"name" => "Ada", "private_note" => "old property"}, 42),
+          %{name: "name"},
+          %{name: :string, private_note: :string, id: :integer}
+        )
+
+      assert attrs == %{name: "Ada"}
     end
 
     test "coerces ISO8601 strings to Date/DateTime by attribute type" do

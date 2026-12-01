@@ -75,7 +75,7 @@ defmodule AshAge.Type.Cast do
   Converts a vertex to a map of resource attributes.
 
   - Extracts `vertex.properties`
-  - Includes `vertex.id` mapped to the resource's primary key
+  - Uses `vertex.id` as a fallback for a declared `:id` property
   - Applies `attribute_map` for any name remapping
   - Coerces types based on `attribute_types` (e.g., ISO8601 strings -> Date/DateTime)
   """
@@ -83,36 +83,21 @@ defmodule AshAge.Type.Cast do
   def vertex_to_resource_attrs(%Vertex{} = vertex, attribute_map, attribute_types) do
     reverse_map = Map.new(attribute_map, fn {attr_name, prop_name} -> {prop_name, attr_name} end)
 
-    base_attrs =
-      vertex.properties
-      |> Enum.map(fn {key, val} ->
-        resolve_property(to_string(key), val, reverse_map, attribute_types)
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Map.new()
+    attrs =
+      for {key, value} <- vertex.properties,
+          {:ok, attr} <- [Map.fetch(reverse_map, to_string(key))],
+          into: %{} do
+        {attr, coerce_value(value, Map.get(attribute_types, attr))}
+      end
 
-    maybe_put_id(base_attrs, vertex.id)
+    if vertex.id != nil and Map.has_key?(attribute_map, :id) do
+      Map.put_new(attrs, :id, vertex.id)
+    else
+      attrs
+    end
   end
 
   def vertex_to_resource_attrs(_other, _attribute_map, _attribute_types), do: %{}
-
-  defp resolve_property(prop_str, value, reverse_map, attribute_types) do
-    case Map.get(reverse_map, prop_str) do
-      nil -> resolve_by_atom(prop_str, value, attribute_types)
-      attr_name -> {attr_name, coerce_value(value, Map.get(attribute_types, attr_name))}
-    end
-  end
-
-  defp resolve_by_atom(prop_str, value, attribute_types) do
-    atom_key = safe_to_existing_atom(prop_str)
-
-    if atom_key && Map.has_key?(attribute_types, atom_key) do
-      {atom_key, coerce_value(value, Map.get(attribute_types, atom_key))}
-    end
-  end
-
-  defp maybe_put_id(attrs, nil), do: attrs
-  defp maybe_put_id(attrs, id), do: Map.put_new(attrs, :id, id)
 
   @doc """
   Coerces a decoded agtype scalar to its Ash attribute `type`.
@@ -177,11 +162,5 @@ defmodule AshAge.Type.Cast do
       {:ok, ndt} -> ndt
       _ -> value
     end
-  end
-
-  defp safe_to_existing_atom(string) do
-    String.to_existing_atom(string)
-  rescue
-    ArgumentError -> nil
   end
 end
