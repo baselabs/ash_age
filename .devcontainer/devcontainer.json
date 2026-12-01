@@ -10,7 +10,7 @@
   "shutdownAction": "stopCompose",
   "features": {
     "ghcr.io/devcontainers/features/elixir:1": {
-      "version": "1.18"
+      "version": "1.20"
     }
   },
   // Inside the compose network the database is `age` on its NATIVE port 5432

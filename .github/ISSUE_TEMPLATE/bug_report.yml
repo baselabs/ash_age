@@ -58,7 +58,7 @@ body:
     id: elixir-version
     attributes:
       label: Elixir Version
-      placeholder: "1.18.x"
+      placeholder: "1.20.x"
     validations:
       required: true
 
