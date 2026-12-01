@@ -12,11 +12,11 @@ defmodule AshAge.Changes.EdgeCypher do
   # as its callers (above the data layer): imports `Info` (L3) / `Migration` (L0).
 
   alias Ash.Error.Changes.InvalidRelationship
-  alias Ash.Error.Invalid.TenantRequired
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Migration
+  alias AshAge.Multitenancy
   alias AshAge.Type.Cast
 
   @doc false
@@ -96,17 +96,15 @@ defmodule AshAge.Changes.EdgeCypher do
     execution = Info.changeset_execution(resource, changeset)
 
     with true <- shared_storage?(resource, dest),
-         {:ok, src_attr, src_value} <- attribute_scope(resource, changeset.to_tenant),
-         dest_tenant = Ash.ToTenant.to_tenant(changeset.tenant, dest),
-         {:ok, dest_attr, dest_value} <- attribute_scope(dest, dest_tenant),
-         {:ok, graph} <- endpoint_graph(resource, changeset.to_tenant),
-         {:ok, ^graph} <- endpoint_graph(dest, dest_tenant),
+         {:ok, {graph, {src_attr, src_value}}} <- endpoint(resource, changeset.to_tenant),
+         {:ok, {^graph, {dest_attr, dest_value}}} <-
+           destination_endpoint(dest, changeset, {graph, {src_attr, src_value}}),
          {:ok, gucs} <- rls_settings(resource, src_value, dest, dest_value) do
       scope = {src_attr, dest_attr, src_value, dest_value}
       with_rls_settings(execution, gucs, fn -> fun.(graph, scope, execution) end)
     else
-      {:error, %TenantRequired{}} = error ->
-        error
+      {:error, %_{} = error} ->
+        {:error, error}
 
       _ ->
         {:error,
@@ -117,27 +115,16 @@ defmodule AshAge.Changes.EdgeCypher do
     end
   end
 
-  defp endpoint_graph(resource, tenant) do
-    case DataLayer.write_graph(resource, %{to_tenant: tenant}) do
-      {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
-      {:ok, graph} -> {:ok, graph}
-    end
+  defp destination_endpoint(resource, %{resource: resource}, source), do: {:ok, source}
+
+  defp destination_endpoint(resource, changeset, _source) do
+    endpoint(resource, Ash.ToTenant.to_tenant(changeset.tenant, resource))
   end
 
-  defp attribute_scope(resource, tenant) do
-    case ResourceInfo.multitenancy_strategy(resource) do
-      :attribute when is_nil(tenant) ->
-        {:error, TenantRequired.exception(resource: resource)}
-
-      :attribute ->
-        attr = ResourceInfo.multitenancy_attribute(resource)
-        spec = Map.fetch!(Info.attribute_types(resource), attr)
-        {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
-        value = apply(module, function, [tenant | args])
-        {:ok, Info.property(resource, attr), Cast.serialize_value(value, spec)}
-
-      _ ->
-        {:ok, nil, nil}
+  defp endpoint(resource, normalized_tenant) do
+    with {:ok, graph} <- Multitenancy.graph(resource, normalized_tenant),
+         {:ok, scope} <- Multitenancy.attribute_scope(resource, normalized_tenant, true) do
+      {:ok, {graph, scope}}
     end
   end
 

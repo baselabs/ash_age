@@ -27,7 +27,11 @@ defmodule AshAge.Multitenancy do
   the *stringified* tenant (integer `42` and string `"42"` collide) — harmless in
   a homogeneous tenant space; the MFA is the escape hatch otherwise.
   """
+  alias Ash.Error.Invalid.TenantRequired
+  alias Ash.Error.Query.InvalidFilterValue
+  alias Ash.Resource.Info, as: ResourceInfo
   alias AshAge.DataLayer.Info
+  alias AshAge.Type.Cast
 
   @max_bytes 63
   @identifier_body ~r/\A[A-Za-z0-9_]+\z/
@@ -46,6 +50,65 @@ defmodule AshAge.Multitenancy do
       nil -> default_encode(tenant)
       {m, f, a} -> validate_mfa!(apply(m, f, [tenant | a]))
     end
+  end
+
+  @doc false
+  def graph(resource, tenant) do
+    case ResourceInfo.multitenancy_strategy(resource) do
+      :context when tenant in [nil, ""] -> {:error, TenantRequired.exception(resource: resource)}
+      :context -> {:ok, graph_name(resource, tenant)}
+      _ -> {:ok, Info.graph(resource)}
+    end
+  end
+
+  @doc false
+  # The input has already passed through Ash.ToTenant for this resource.
+  def attribute_scope(resource, tenant, required? \\ false) do
+    case ResourceInfo.multitenancy_strategy(resource) do
+      :attribute when tenant in [nil, ""] and required? ->
+        {:error, TenantRequired.exception(resource: resource)}
+
+      :attribute when not is_nil(tenant) ->
+        parse_discriminator(resource, tenant)
+
+      _ ->
+        {:ok, {nil, nil}}
+    end
+  end
+
+  @doc false
+  def rls_value(resource, normalized_tenant) do
+    if Info.rls_guc(resource) do
+      with {:ok, {_property, value}} <- attribute_scope(resource, normalized_tenant, true) do
+        {:ok, value}
+      end
+    else
+      {:ok, nil}
+    end
+  end
+
+  defp parse_discriminator(resource, tenant) do
+    attribute = ResourceInfo.multitenancy_attribute(resource)
+    {type, constraints} = spec = Map.fetch!(Info.attribute_types(resource), attribute)
+    {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
+    parsed = apply(module, function, [tenant | args])
+
+    case Ash.Type.cast_input(type, parsed, constraints) do
+      {:ok, nil} ->
+        {:error, TenantRequired.exception(resource: resource)}
+
+      {:ok, value} ->
+        {:ok, {Info.property(resource, attribute), Cast.serialize_value(value, spec)}}
+
+      _ ->
+        invalid_discriminator()
+    end
+  rescue
+    _ -> invalid_discriminator()
+  end
+
+  defp invalid_discriminator do
+    {:error, InvalidFilterValue.exception(message: "invalid graph tenant discriminator")}
   end
 
   defp default_encode(tenant) do

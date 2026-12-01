@@ -6,6 +6,8 @@ defmodule AshAge.MultitenancyTest do
 
   import Spark.Test, only: [assert_dsl_error: 2, refute_dsl_errors: 1]
 
+  alias Ash.Error.Invalid.TenantRequired
+
   describe "ValidateMultitenancyAttr verifier" do
     test "compile fails when the :attribute tenant attribute is in `age do skip`" do
       error =
@@ -125,7 +127,7 @@ defmodule AshAge.MultitenancyTest do
       assert error.message =~ ~r/rls_guc.*global/s
     end
 
-    test "a binary-storage-typed multitenancy discriminator fails compilation (S7)" do
+    test "a binary-storage-typed multitenancy discriminator fails compilation" do
       error =
         assert_dsl_error %Spark.Error.DslError{} do
           defmodule Elixir.AshAge.MultitenancyTest.BinaryTenant do
@@ -443,13 +445,13 @@ defmodule AshAge.MultitenancyTest do
     end
 
     test "a :context write with a nil tenant fails closed (never the base graph)" do
-      assert AshAge.DataLayer.write_graph(CtxResource, %{to_tenant: nil}) ==
-               {:error, :tenant_required}
+      assert {:error, %TenantRequired{resource: CtxResource}} =
+               AshAge.DataLayer.write_graph(CtxResource, %{to_tenant: nil})
     end
 
     test "a :context write with a blank tenant fails closed" do
-      assert AshAge.DataLayer.write_graph(CtxResource, %{to_tenant: ""}) ==
-               {:error, :tenant_required}
+      assert {:error, %TenantRequired{resource: CtxResource}} =
+               AshAge.DataLayer.write_graph(CtxResource, %{to_tenant: ""})
     end
 
     test "a :context write with a real tenant resolves the tenant graph" do

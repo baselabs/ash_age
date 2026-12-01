@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Resolve attribute tenants through `Ash.ToTenant` and the resource's `parse_attribute` before
+  binding the discriminator in bulk updates, edge hooks, and traversal or setting its RLS
+  session value. Existing Ash-written discriminator values require no rewrite. For each existing
+  RLS-enabled label, drop the `ash_age_tenant_isolation` policy and its old RLS expression index
+  in a migration transaction, then call `AshAge.Migration.enable_tenant_rls/2` to use unescaped
+  scalar text when comparing the property with the GUC.
+
 - Honor `context.data_layer.repo` and `context.data_layer.timeout` for graph queries,
   mutations, and edge hooks. Changeset and transaction timeouts are passed to Ecto.
   The selected transaction repo handles detection and rollback and receives the Ash
@@ -51,8 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supply it from the original data when the payload is ambiguous. Encode each reconstructed
   value with `AshAge.Type.Cast.serialize_value(value, {type, constraints})`. In the migration
   transaction, pass the encoded value and graph element ID as parameters to the Cypher rewrite.
-  For a vertex, use `MATCH (n:Item) WHERE id(n) = $id SET n.\`state\` = $value RETURN n`.
-  For an edge, use `MATCH ()-[r:REL]->() WHERE id(r) = $id SET r.\`state\` = $value RETURN r`.
+  For a vertex, use ``MATCH (n:Item) WHERE id(n) = $id SET n.`state` = $value RETURN n``.
+  For an edge, use ``MATCH ()-[r:REL]->() WHERE id(r) = $id SET r.`state` = $value RETURN r``.
   Verify exactly one row was rewritten per ID. Rebuild dependent indexes and resume traffic only
   after the new application reads and matches the migrated values.
 - Honor Ash attribute `source:` for graph properties, identity indexes, and tenant RLS policies.

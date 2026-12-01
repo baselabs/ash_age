@@ -258,6 +258,8 @@ defmodule AshAge.Migration do
   """
   @spec enable_tenant_rls(module(), module()) :: :ok
   def enable_tenant_rls(repo, resource) do
+    attribute = Ash.Resource.Info.multitenancy_attribute(resource)
+
     guc =
       AshAge.DataLayer.Info.rls_guc(resource) ||
         raise ArgumentError, "#{inspect(resource)} does not declare `age do rls_guc ... end`"
@@ -266,7 +268,7 @@ defmodule AshAge.Migration do
       repo,
       to_string(AshAge.DataLayer.Info.graph(resource)),
       to_string(AshAge.DataLayer.Info.label(resource)),
-      AshAge.DataLayer.Info.property(resource, Ash.Resource.Info.multitenancy_attribute(resource)),
+      AshAge.DataLayer.Info.property(resource, attribute),
       guc
     )
   end
@@ -282,7 +284,7 @@ defmodule AshAge.Migration do
     guc = validate_guc!(guc)
 
     extract =
-      ~s|btrim(ag_catalog.agtype_access_operator(properties, '"#{p}"'::agtype)::text, '"')|
+      ~s|(ag_catalog.agtype_access_operator(properties, '"#{p}"'::agtype)::text::jsonb #>> '{}')|
 
     setting = "current_setting('#{guc}', true)"
     predicate = "#{setting} <> '' AND #{extract} = #{setting}"

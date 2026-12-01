@@ -21,13 +21,11 @@ defmodule AshAge.ManualRelationships.Traverse do
   every node (`a`, unlabeled intermediates `m1..m(len-1)`, `b`) and AND-ing
   `<node>.<attr> = $tenant`, the branches UNIONed (`UNWIND` repeated per branch).
   This AGE build's Cypher parser rejects a bound path variable + `ALL(n IN nodes(p)
-  WHERE …)`, so the per-hop predicate is unavailable; the UNION
-  expansion is the equivalent, scoping. Values reach
+  WHERE …)`, so the fixed-length UNION supplies the per-hop predicate. Values reach
   Cypher only as parameters; every identifier is `validate_identifier!`-checked.
   """
   @behaviour Ash.Resource.ManualRelationship
 
-  alias Ash.Error.Invalid.TenantRequired
   alias Ash.Resource.ManualRelationship.Context
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
@@ -102,8 +100,8 @@ defmodule AshAge.ManualRelationships.Traverse do
          card,
          {edge_label, direction, min_depth, max_depth}
        ) do
-    with {:ok, graph} <- resolve_graph(source, dest, context.tenant),
-         {:ok, tenant_attr, tenant} <- resolve_tenant(source, dest, context.tenant) do
+    with {:ok, graph, {tenant_attr, tenant}, source_tenant} <-
+           resolve_scope(source, dest, context) do
       src_pkey = Ash.Resource.Info.primary_key(source)
       src_types = Info.attribute_types(source)
       dest_pkey = Ash.Resource.Info.primary_key(dest)
@@ -128,7 +126,7 @@ defmodule AshAge.ManualRelationships.Traverse do
       execution = Info.execution(source, Map.get(context, :source_context))
 
       result =
-        DataLayer.with_rls(source, context.tenant, execution, fn ->
+        DataLayer.with_rls(source, source_tenant, execution, fn ->
           DataLayer.build_and_query(
             execution,
             graph,
@@ -157,13 +155,17 @@ defmodule AshAge.ManualRelationships.Traverse do
     end
   end
 
-  # --- graph + tenant resolution (fail-closed) ---
+  defp resolve_scope(source, destination, context) do
+    source_options = Map.get(context, :source_context)
+    source_repo = Info.execution(source, source_options).repo
+    destination_repo = Info.execution(destination, destination_context(context)).repo
 
-  defp resolve_graph(source, dest, tenant) do
-    with true <- Info.repo(source) == Info.repo(dest),
-         {:ok, graph} <- endpoint_graph(source, tenant),
-         {:ok, ^graph} <- endpoint_graph(dest, tenant) do
-      {:ok, graph}
+    with true <- source_repo == destination_repo,
+         {:ok, {graph, source_scope}} <- endpoint(source, context.tenant),
+         {:ok, {^graph, destination_scope}} <-
+           destination_endpoint(source, destination, context.tenant, {graph, source_scope}),
+         {:ok, scope} <- common_scope(source_scope, destination_scope) do
+      {:ok, graph, scope, elem(source_scope, 1)}
     else
       {:error, _} = error ->
         error
@@ -177,84 +179,32 @@ defmodule AshAge.ManualRelationships.Traverse do
     end
   end
 
-  defp endpoint_graph(resource, tenant) do
-    if strategy(resource) == :context do
-      tenant = Ash.ToTenant.to_tenant(tenant, resource)
+  defp endpoint(resource, tenant) do
+    normalized = Ash.ToTenant.to_tenant(tenant, resource)
 
-      case blank_tenant(tenant) do
-        :blank -> {:error, TenantRequired.exception(resource: resource)}
-        :ok -> {:ok, Multitenancy.graph_name(resource, tenant)}
-      end
-    else
-      {:ok, Info.graph(resource)}
+    with {:ok, graph} <- Multitenancy.graph(resource, normalized),
+         {:ok, scope} <- Multitenancy.attribute_scope(resource, normalized, true) do
+      {:ok, {graph, scope}}
     end
   end
 
-  # Per-hop scoping fires when EITHER endpoint is :attribute-multitenant (spec
-  # §5.1 step 6 / §5.2: "if source/dest strategy :attribute … never omit the
-  # filter"). Keying on `dest` alone left a source-:attribute / dest-non-:attribute
-  # config unscoped — an unscoped read of the shared multi-tenant graph.
-  defp resolve_tenant(source, dest, tenant) do
-    case scope_decision(strategy(source), attr(source), strategy(dest), attr(dest)) do
-      :none ->
-        {:ok, nil, nil}
+  defp destination_endpoint(resource, resource, _tenant, source), do: {:ok, source}
 
-      {:error, :mixed_attribute} ->
-        {:error, mixed_attribute_error()}
-
-      {:ok, scope_attr} ->
-        resource = if strategy(dest) == :attribute, do: dest, else: source
-        attribute_scope(resource, scope_attr, tenant)
-    end
-  end
+  defp destination_endpoint(_resource, destination, tenant, _source),
+    do: endpoint(destination, tenant)
 
   @doc false
-  # Pure per-hop-scope decision from both endpoints' strategies/attrs (unit seam):
-  #   :none                    — no :attribute endpoint, no scoping.
-  #   {:ok, attr}              — scope every path node by `attr` ($tenant).
-  #   {:error, :mixed_attribute} — both endpoints :attribute with DIFFERENT
-  #     discriminators. A single UNION scope covers all path nodes with ONE attr,
-  #     so it cannot honor two discriminator dimensions at once (and Ash carries
-  #     one tenant value per load); fail closed rather than scope by the wrong
-  #     attribute. Same-discriminator (the self-referential norm) scopes normally.
-  def scope_decision(src_strategy, src_attr, dest_strategy, dest_attr) do
-    cond do
-      src_strategy == :attribute and dest_strategy == :attribute and src_attr != dest_attr ->
-        {:error, :mixed_attribute}
+  def common_scope({nil, nil}, destination), do: {:ok, destination}
+  def common_scope(source, {nil, nil}), do: {:ok, source}
+  def common_scope(scope, scope), do: {:ok, scope}
+  def common_scope(_source, _destination), do: {:error, mixed_attribute_error()}
 
-      dest_strategy == :attribute ->
-        {:ok, dest_attr}
-
-      src_strategy == :attribute ->
-        {:ok, src_attr}
-
-      true ->
-        :none
-    end
+  defp mixed_attribute_error do
+    QueryFailed.exception(
+      query: "AGE traversal",
+      reason: "traversal endpoints must share one multitenancy property and stored tenant value"
+    )
   end
-
-  defp attr(resource) do
-    if strategy(resource) == :attribute do
-      Info.property(resource, Ash.Resource.Info.multitenancy_attribute(resource))
-    end
-  end
-
-  defp attribute_scope(resource, scope_attr, tenant) do
-    case blank_tenant(tenant) do
-      :blank -> {:error, TenantRequired.exception(resource: resource)}
-      :ok -> {:ok, scope_attr, tenant}
-    end
-  end
-
-  defp mixed_attribute_error,
-    do:
-      QueryFailed.exception(
-        query: "AGE traversal",
-        reason: "traversal across resources with different multitenancy attributes is unsupported"
-      )
-
-  defp blank_tenant(t) when t in [nil, ""], do: :blank
-  defp blank_tenant(_), do: :ok
 
   # --- pure Cypher builder (unit-tested) ---
 
@@ -406,12 +356,9 @@ defmodule AshAge.ManualRelationships.Traverse do
     %{query: query, actor: actor, authorize?: authorize?, domain: domain, tenant: tenant} =
       context
 
-    source_options = get_in(Map.get(context, :source_context) || %{}, [:data_layer]) || %{}
-    destination_options = query.context[:data_layer] || %{}
-
     scoped_query =
       query
-      |> Ash.Query.set_context(%{data_layer: Map.merge(source_options, destination_options)})
+      |> Ash.Query.set_context(destination_context(context))
       |> Ash.Query.unset([:limit, :offset, :page])
       |> Ash.Query.ensure_selected(pkey)
       |> Ash.Query.do_filter(candidate_filter(pkey, Map.keys(sources_by_destination)))
@@ -426,6 +373,15 @@ defmodule AshAge.ManualRelationships.Traverse do
            ) do
       {:ok, group_destinations(destinations, sources_by_destination, pkey, query, card)}
     end
+  end
+
+  defp destination_context(context) do
+    source_context = Map.get(context, :source_context) || %{}
+    destination_context = Map.get(Map.get(context, :query) || %{}, :context, %{})
+    options =
+      Map.merge(source_context[:data_layer] || %{}, destination_context[:data_layer] || %{})
+
+    Map.put(destination_context, :data_layer, options)
   end
 
   defp candidate_filter([field], keys),

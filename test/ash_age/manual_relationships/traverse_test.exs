@@ -44,7 +44,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert cypher =~ "$ids"
     assert params == %{"ids" => [%{"id" => "a"}]}
     refute cypher =~ ~s(= "a")
-    # No bound path variable — this AGE build rejects `p =` + ALL(nodes(p)) (probe P-S5b).
+    # No bound path variable — this AGE build rejects `p =` + ALL(nodes(p)).
     refute cypher =~ "p ="
   end
 
@@ -54,7 +54,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     refute cypher =~ "p ="
   end
 
-  test "both is undirected (honors the S4 :both contract)" do
+  test "both is undirected" do
     {cypher, _} = Traverse.build_traverse(base_spec(%{direction: :both}))
     assert cypher =~ "MATCH (a:Node)-[:LINK*1..3]-(b:Node)"
     refute cypher =~ "->"
@@ -72,7 +72,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert params == %{"ids" => [%{"org_id" => "o", "node_id" => "n"}]}
   end
 
-  test ":attribute per-hop scope expands to a fixed-length UNION scoping every node (AGE lacks ALL(nodes(p)) — probe P-S5b)" do
+  test ":attribute per-hop scope expands to a fixed-length UNION scoping every node" do
     {cypher, params} =
       Traverse.build_traverse(
         base_spec(%{
@@ -84,7 +84,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
         })
       )
 
-    # P-S5b = NO fallback: no bound path variable, no ALL(nodes(p)); one basic-MATCH
+    # AGE does not support the all-nodes predicate, so each basic MATCH
     # branch per length, UNION ALL'd, UNWIND repeated per branch, every node scoped.
     # `ALL(n` (not `ALL(`) so this doesn't false-fail on the `UNION ALL` keyword.
     refute cypher =~ "ALL(n"
@@ -138,26 +138,16 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert {:LINK, :outgoing, 1, 2} = Traverse.validate_opts!(edge_label: :LINK, max_depth: 2)
   end
 
-  # ---- scope_decision/4 (per-hop tenant-scope decision) ----
+  test "uses the common stored discriminator throughout the path" do
+    scope = {"org_id", 7}
+    unscoped = {nil, nil}
 
-  test "scope_decision scopes when either endpoint is :attribute; none when neither" do
-    # neither tenant-scoped by attribute -> no per-hop scope
-    assert Traverse.scope_decision(nil, nil, nil, nil) == :none
-    assert Traverse.scope_decision(:context, nil, :context, nil) == :none
-    # self-referential :attribute (same discriminator) -> scope by it
-    assert Traverse.scope_decision(:attribute, "org_id", :attribute, "org_id") == {:ok, "org_id"}
-    # dest-only :attribute -> scope by dest
-    assert Traverse.scope_decision(nil, nil, :attribute, "org_id") == {:ok, "org_id"}
-    # source-only :attribute (dest not :attribute) -> scope by SOURCE (the fix:
-    # this combo was previously left unscoped / fail-open)
-    assert Traverse.scope_decision(:attribute, "org_id", nil, nil) == {:ok, "org_id"}
-    assert Traverse.scope_decision(:attribute, "org_id", :context, nil) == {:ok, "org_id"}
-  end
-
-  test "scope_decision fails closed when both endpoints are :attribute with different discriminators" do
-    # a single UNION scope can't honor two discriminator dimensions -> fail closed
-    assert Traverse.scope_decision(:attribute, "org_id", :attribute, "account_id") ==
-             {:error, :mixed_attribute}
+    assert Traverse.common_scope(unscoped, unscoped) == {:ok, unscoped}
+    assert Traverse.common_scope(scope, unscoped) == {:ok, scope}
+    assert Traverse.common_scope(unscoped, scope) == {:ok, scope}
+    assert Traverse.common_scope(scope, scope) == {:ok, scope}
+    assert {:error, _} = Traverse.common_scope(scope, {"org_id", 8})
+    assert {:error, _} = Traverse.common_scope(scope, {"account_id", 7})
   end
 
   test "collects each source key once per destination after decoding typed keys" do
@@ -177,7 +167,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
 
   # ---- RLS routing (fail-closed, DB-free) ----
 
-  # An :attribute source declaring rls_guc. rls_guc requires :attribute (S6
+  # An :attribute source declaring rls_guc. rls_guc requires :attribute (the
   # verifier), so a blank context.tenant fails closed BEFORE any query — no DB.
   defmodule RlsSource do
     use Ash.Resource,

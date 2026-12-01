@@ -172,6 +172,7 @@ defmodule AshAge.DataLayer do
   alias AshAge.Errors.{CreateFailed, QueryFailed, UnsupportedFilter, UpdateFailed}
   alias AshAge.Identity
   alias AshAge.Migration
+  alias AshAge.Multitenancy
   alias AshAge.Query.Filter
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
@@ -317,29 +318,36 @@ defmodule AshAge.DataLayer do
   end
 
   @impl true
+  def set_tenant(resource, %AshAge.Query{}, tenant) when tenant in [nil, ""],
+    do: {:error, TenantRequired.exception(resource: resource)}
+
   def set_tenant(resource, %AshAge.Query{} = query, tenant) do
-    # Fires only for :context (Ash guards `set_tenant` with the strategy). The
-    # resolved name is validated by AshAge.Multitenancy.graph_name/2 and
-    # re-validated at build time by Cypher.Parameterized (defense-in-depth).
-    {:ok, %{query | graph: AshAge.Multitenancy.graph_name(resource, tenant)}}
+    {:ok, %{query | graph: Multitenancy.graph_name(resource, tenant)}}
   end
 
   @impl true
   def set_context(resource, %AshAge.Query{} = query, context) do
-    # Captures the raw query tenant for RLS on reads, for every multitenancy
-    # strategy (set_tenant/3 does not fire for :attribute). It changes nothing
-    # unless the resource declares rls_guc. A custom `Ash.ToTenant` or
-    # `parse_attribute` that changes the tenant's string form makes the read GUC
-    # differ from the stored property, so RLS returns no rows rather than leaking.
     execution = Info.execution(resource, context)
+    tenant = context[:private][:tenant]
 
-    {:ok,
-     %{
-       query
-       | repo: execution.repo,
-         timeout: execution.timeout,
-         tenant: context[:private][:tenant]
-     }}
+    with {:ok, tenant_value} <- query_tenant_value(resource, tenant) do
+      {:ok,
+       %{
+         query
+         | repo: execution.repo,
+           timeout: execution.timeout,
+           tenant: tenant,
+           tenant_value: tenant_value
+       }}
+    end
+  end
+
+  defp query_tenant_value(resource, tenant) do
+    if rls?(resource) do
+      Multitenancy.rls_value(resource, Ash.ToTenant.to_tenant(tenant, resource))
+    else
+      {:ok, nil}
+    end
   end
 
   @impl true
@@ -353,7 +361,7 @@ defmodule AshAge.DataLayer do
   defp do_run_query(query, resource) do
     Telemetry.span(:read, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query, fn -> run_query_body(query, resource) end)
+        with_rls(resource, query.tenant_value, query, fn -> run_query_body(query, resource) end)
         |> unwrap_rls(resource)
 
       {result,
@@ -427,7 +435,7 @@ defmodule AshAge.DataLayer do
   defp do_run_aggregate_query(query, aggregates, resource) do
     Telemetry.span(:aggregate, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query, fn ->
+        with_rls(resource, query.tenant_value, query, fn ->
           run_aggregate_query_body(query, aggregates, resource)
         end)
         |> unwrap_rls(resource)
@@ -533,8 +541,8 @@ defmodule AshAge.DataLayer do
 
         create_vertex(resource, execution, label, graph, props)
 
-      {:error, :tenant_required} ->
-        {:error, TenantRequired.exception(resource: resource)}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -624,14 +632,24 @@ defmodule AshAge.DataLayer do
   defp run_bulk_create(resource, [{first, _} | _] = entries, opts) do
     execution = Info.changeset_execution(resource, first)
 
-    if Enum.all?(entries, fn {cs, _} -> Info.changeset_execution(resource, cs) == execution end) do
-      with_rls(resource, bulk_tenant(entries), execution, fn ->
-        bulk_create_body(resource, entries, opts, execution)
+    same_execution? =
+      Enum.all?(entries, fn {cs, _} ->
+        Info.changeset_execution(resource, cs) == execution
       end)
-      |> unwrap_rls(resource)
+
+    if same_execution? do
+      with {:ok, tenant_value} <- Multitenancy.rls_value(resource, first.to_tenant) do
+        with_rls(resource, tenant_value, execution, fn ->
+          bulk_create_body(resource, entries, opts, execution)
+        end)
+        |> unwrap_rls(resource)
+      end
     else
       {:error,
-       CreateFailed.exception(resource: resource, reason: "bulk create requires one repo and timeout")}
+       CreateFailed.exception(
+         resource: resource,
+         reason: "bulk create requires one repo and timeout"
+       )}
     end
   end
 
@@ -648,8 +666,8 @@ defmodule AshAge.DataLayer do
            )}
         end
 
-      {:error, :tenant_required} ->
-        {:error, TenantRequired.exception(resource: resource)}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -696,8 +714,8 @@ defmodule AshAge.DataLayer do
         changed_attrs = changeset_to_properties(resource, changeset)
         update_vertex(resource, changeset, execution, label, graph, changed_attrs)
 
-      {:error, :tenant_required} ->
-        {:error, TenantRequired.exception(resource: resource)}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -749,7 +767,16 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp emit_update_cypher({resource, execution}, graph, label, pk, where, set, params, changed_attrs) do
+  defp emit_update_cypher(
+         {resource, execution},
+         graph,
+         label,
+         pk,
+         where,
+         set,
+         params,
+         changed_attrs
+       ) do
     write = if set == "", do: "", else: "SET #{set}"
 
     cypher = """
@@ -759,7 +786,8 @@ defmodule AshAge.DataLayer do
     RETURN n
     """
 
-    with {:ok, {sql, bindings}} <- prepare_write(resource, graph, cypher, params, changed_attrs) do
+    with {:ok, {sql, bindings}} <-
+           prepare_write(resource, graph, cypher, params, changed_attrs) do
       decode_update_result(
         resource,
         redacted_filter(pk),
@@ -778,10 +806,11 @@ defmodule AshAge.DataLayer do
   defp atomic_set_clauses(resource, changeset, taken) do
     initial = %{taken: MapSet.new(taken), count: 0, params: %{}}
     types = Info.attribute_types(resource)
+    properties = Info.attribute_map(resource)
+    atomics = Enum.filter(changeset.atomics, fn {attr, _} -> Map.has_key?(properties, attr) end)
 
     result =
-      Enum.reduce_while(changeset.atomics, {:ok, [], initial}, fn {attr, value},
-                                                                  {:ok, clauses, acc} ->
+      Enum.reduce_while(atomics, {:ok, [], initial}, fn {attr, value}, {:ok, clauses, acc} ->
         options = %{
           taken: acc.taken,
           count: acc.count,
@@ -791,7 +820,7 @@ defmodule AshAge.DataLayer do
 
         case Expr.translate(value, options) do
           {:ok, frag, expr_params} ->
-            attr_str = Info.property(resource, attr)
+            attr_str = Map.fetch!(properties, attr)
             clause = "n.`#{attr_str}` = #{frag}"
             new_taken = Enum.reduce(Map.keys(expr_params), acc.taken, &MapSet.put(&2, &1))
 
@@ -876,8 +905,8 @@ defmodule AshAge.DataLayer do
              )}
         end
 
-      {:error, :tenant_required} ->
-        {:error, TenantRequired.exception(resource: resource)}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -909,9 +938,6 @@ defmodule AshAge.DataLayer do
       in_write_transaction(execution, fn ->
         run_upsert(execution, resource, changeset, prepared, 3)
       end)
-    else
-      {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
-      {:error, _} = error -> error
     end
   end
 
@@ -1284,7 +1310,7 @@ defmodule AshAge.DataLayer do
   defp do_destroy_query(query, resource, opts) do
     Telemetry.span(:destroy, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query, fn ->
+        with_rls(resource, query.tenant_value, query, fn ->
           destroy_query_body(query, resource, opts)
         end)
         |> unwrap_rls(resource)
@@ -1331,7 +1357,7 @@ defmodule AshAge.DataLayer do
   defp do_update_query(query, changeset, resource, opts) do
     Telemetry.span(:update_query, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query, fn ->
+        with_rls(resource, query.tenant_value, query, fn ->
           update_query_body(query, changeset, resource, opts)
         end)
         |> unwrap_rls(resource)
@@ -1351,7 +1377,7 @@ defmodule AshAge.DataLayer do
 
   def update_many(resource, [first | _] = changesets, opts) do
     Telemetry.span(:update_many, %{resource: resource, multitenancy: strategy(resource)}, fn ->
-      tenant = opts[:tenant]
+      tenant = Ash.ToTenant.to_tenant(opts[:tenant], resource)
       execution = Info.changeset_execution(resource, first)
       result = run_update_many(resource, changesets, opts, tenant, execution)
 
@@ -1372,60 +1398,45 @@ defmodule AshAge.DataLayer do
 
   # Each group builds a query from its shared filter, tenant, and primary keys.
   defp run_update_many(resource, changesets, opts, tenant, execution) do
-    if Enum.all?(changesets, &(Info.changeset_execution(resource, &1) == execution)) do
-      with_rls(resource, tenant, execution, fn ->
-        update_many_body(resource, changesets, Map.put(opts, :execution, execution), tenant)
+    with :ok <- validate_batch_execution(resource, changesets, execution),
+         {:ok, graph} <- Multitenancy.graph(resource, tenant),
+         {:ok, scope} <- update_many_scope(resource, tenant) do
+      {_property, tenant_value} = scope
+
+      with_rls(resource, tenant_value, execution, fn ->
+        opts = Map.merge(opts, %{execution: execution, scope: scope})
+        run_update_many_groups(resource, graph, changesets, opts)
       end)
       |> unwrap_rls(resource)
+    end
+  end
+
+  defp validate_batch_execution(resource, changesets, execution) do
+    if Enum.all?(changesets, &(Info.changeset_execution(resource, &1) == execution)) do
+      :ok
     else
       {:error,
-       UpdateFailed.exception(resource: resource, reason: "bulk update requires one repo and timeout")}
+       UpdateFailed.exception(
+         resource: resource,
+         reason: "bulk update requires one repo and timeout"
+       )}
     end
   end
 
-  defp update_many_body(resource, changesets, opts, tenant) do
+  defp update_many_scope(resource, tenant) do
+    required? = not Ash.Resource.Info.multitenancy_global?(resource)
+    Multitenancy.attribute_scope(resource, tenant, required?)
+  end
+
+  defp run_update_many_groups(resource, graph, changesets, opts) do
     label = validated_label(resource)
+    groups = Enum.group_by(changesets, fn cs -> {cs.atomics, cs.filter, cs.attributes} end)
 
-    # A missing tenant is allowed for global attribute-multitenant resources.
-    if Ash.Resource.Info.multitenancy_strategy(resource) == :attribute and
-         not Ash.Resource.Info.multitenancy_global?(resource) and
-         tenant in [nil, ""] do
-      {:error, TenantRequired.exception(resource: resource)}
-    else
-      update_many_grouped(resource, changesets, opts, tenant, label)
-    end
-  end
-
-  defp update_many_grouped(resource, changesets, opts, tenant, label) do
-    case update_many_graph(resource, tenant) do
-      {:ok, graph} ->
-        # Re-group defensively. Ash pre-groups by `{atomics, filter}`, but static
-        # attribute values live in `changeset.attributes` (NOT `atomics`) — so two
-        # inputs `{rec, %{count: 10}}` and `{rec, %{count: 20}}` share the same
-        # atomics (empty) and would collapse into one group, letting the
-        # representative's `%{count: 10}` SET apply to both. Including `attributes`
-        # in the key splits them into uniform-SET sub-groups, each correct. The
-        # atomics term is the shared EXPR (e.g. count+1) — grouped by structural
-        # identity, so identical exprs still batch.
-        groups =
-          Enum.group_by(changesets, fn cs -> {cs.atomics, cs.filter, cs.attributes} end)
-
-        run_update_many_groups(groups, resource, graph, label, tenant, opts)
-
-      {:error, :tenant_required} ->
-        # :context multitenancy with a nil/blank tenant: there is no global graph
-        # to fall back to — fail CLOSED (no silent cross-tenant write).
-        {:error, TenantRequired.exception(resource: resource)}
-    end
-  end
-
-  defp run_update_many_groups(groups, resource, graph, label, tenant, opts) do
     Enum.reduce_while(groups, {:ok, []}, fn {_group_key, group_changesets}, {:ok, acc_records} ->
       case update_many_group(
              resource,
              graph,
              label,
-             tenant,
              hd(group_changesets),
              group_changesets,
              opts
@@ -1439,14 +1450,13 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp update_many_group(resource, graph, label, tenant, representative, group_changesets, opts) do
+  defp update_many_group(resource, graph, label, representative, group_changesets, opts) do
     query = %AshAge.Query{
       resource: resource,
       graph: graph,
       label: label,
       repo: opts.execution.repo,
-      timeout: opts.execution.timeout,
-      tenant: tenant
+      timeout: opts.execution.timeout
     }
 
     # Reserve every attribute name before any scoping param allocation so a
@@ -1470,7 +1480,7 @@ defmodule AshAge.DataLayer do
         # Scope the SET to (a) the tenant discriminator for :attribute resources
         # and (b) exactly this group's PKs — so a synthesized query can never
         # widen past the group Ash handed us.
-        query = scope_to_tenant(query, resource, tenant)
+        query = scope_to_tenant(query, opts.scope)
         query = scope_to_group_pks(query, resource, group_changesets)
 
         update_query_body(query, representative, resource, opts)
@@ -1560,46 +1570,11 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  # :context → per-tenant graph (fail-closed on blank tenant). :attribute / none
-  # → the resource's base graphs (the tenant discriminator is a WHERE predicate,
-  # not a graph choice).
-  defp update_many_graph(resource, tenant) do
-    if Ash.Resource.Info.multitenancy_strategy(resource) == :context do
-      case tenant do
-        blank when blank in [nil, ""] -> {:error, :tenant_required}
-        t -> {:ok, AshAge.Multitenancy.graph_name(resource, t)}
-      end
-    else
-      {:ok, Info.graph(resource)}
-    end
-  end
+  defp scope_to_tenant(query, {nil, nil}), do: query
 
-  # Adds the `:attribute` tenant discriminator to the WHERE (n.`attr` = $tenant).
-  # For :attribute resources, Ash's handle_attribute_multitenancy normally adds
-  # this BEFORE the data layer — but update_many bypasses that step (no query
-  # goes through Ash's read path), so we build it here from opts[:tenant]. The
-  # value is run through the resource's multitenancy_parse_attribute, matching
-  # Ash's own handling (read.ex:2749-2755). No-op for :context (graph isolation)
-  # and for non-multitenant resources.
-  defp scope_to_tenant(query, resource, tenant) do
-    strategy = Ash.Resource.Info.multitenancy_strategy(resource)
-
-    # Ash treats an empty string as a supplied tenant and scopes to it.
-    if strategy == :attribute and tenant != nil do
-      attr = Ash.Resource.Info.multitenancy_attribute(resource)
-
-      if attr do
-        {m, f, a} = Ash.Resource.Info.multitenancy_parse_attribute(resource)
-        parsed = apply(m, f, [tenant | a])
-        {query, param} = AshAge.Query.add_param(query, parsed)
-        key = Info.property(resource, attr)
-        %{query | filters: query.filters ++ ["n.`#{key}` = #{param}"]}
-      else
-        query
-      end
-    else
-      query
-    end
+  defp scope_to_tenant(query, {property, value}) do
+    {query, param} = AshAge.Query.add_param(query, value)
+    %{query | filters: query.filters ++ ["n.`#{property}` = #{param}"]}
   end
 
   # Bounds the SET to exactly this group's PKs.
@@ -1922,21 +1897,8 @@ defmodule AshAge.DataLayer do
   # === Helpers ===
 
   @doc false
-  # Resolves the AGE graph for a write. Gated on the multitenancy STRATEGY, not on
-  # `changeset.to_tenant` presence — `to_tenant` is populated for `:attribute`
-  # resources too, so keying off it would misroute `:attribute` writes. For
-  # `:context`, a nil/blank tenant FAILS CLOSED — there is no global graph, and
-  # falling through to the base graph would be a silent cross-tenant write.
-  def write_graph(resource, changeset) do
-    if Ash.Resource.Info.multitenancy_strategy(resource) == :context do
-      case Map.get(changeset, :to_tenant) do
-        blank when blank in [nil, ""] -> {:error, :tenant_required}
-        tenant -> {:ok, AshAge.Multitenancy.graph_name(resource, tenant)}
-      end
-    else
-      {:ok, Info.graph(resource)}
-    end
-  end
+  def write_graph(resource, changeset),
+    do: Multitenancy.graph(resource, Map.get(changeset, :to_tenant))
 
   @doc false
   # Builds the `n.key = $key` SET fragment, validating every property key as an
@@ -2369,7 +2331,8 @@ defmodule AshAge.DataLayer do
     # Property maps are paired with their changeset so returned vertices can be
     # stamped with the changeset's bulk_create_index for Ash's record→changeset
     # mapping.
-    with {:ok, groups} <- prepare_bulk_groups(resource, graph, label, group_bulk_entries(entries)) do
+    with {:ok, groups} <-
+           prepare_bulk_groups(resource, graph, label, group_bulk_entries(entries)) do
       run_bulk_groups(resource, execution, groups, return_records?)
     end
   end
@@ -2549,8 +2512,10 @@ defmodule AshAge.DataLayer do
   defp with_changeset_rls(resource, changeset, fun) do
     execution = Info.changeset_execution(resource, changeset)
 
-    with_rls(resource, changeset.to_tenant, execution, fn -> fun.(execution) end)
-    |> unwrap_rls(resource)
+    with {:ok, tenant_value} <- Multitenancy.rls_value(resource, changeset.to_tenant) do
+      with_rls(resource, tenant_value, execution, fn -> fun.(execution) end)
+      |> unwrap_rls(resource)
+    end
   end
 
   @doc false
@@ -2567,7 +2532,9 @@ defmodule AshAge.DataLayer do
         {:error, :rls_tenant_required}
 
       guc ->
-        rls_transaction(execution, guc, tenant, fn -> rollback_on_error(execution.repo, fun.()) end)
+        rls_transaction(execution, guc, tenant, fn ->
+          rollback_on_error(execution.repo, fun.())
+        end)
     end
   end
 

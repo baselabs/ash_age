@@ -36,9 +36,6 @@ defmodule AshAge.DataLayerTest do
     end
   end
 
-  # An :attribute resource declaring rls_guc — RLS is on; with_rls/4 fails closed on
-  # a blank tenant and otherwise sets the GUC inside a transaction. Satisfies the
-  # Task-2 verifier (strategy :attribute + real attribute + rls_guc + not global).
   defmodule RlsResource do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -254,23 +251,24 @@ defmodule AshAge.DataLayerTest do
                DataLayer.unwrap_rls({:ok, {:error, failure}}, RlsResource)
     end
 
-    test "set_context/3 stashes context.private.tenant onto the query" do
+    test "set_context/3 stores the tenant and its wire discriminator" do
       q = %Query{resource: RlsResource, graph: :g, label: :Doc, repo: AshAge.TestRepo}
 
-      assert {:ok, %Query{tenant: "t9"}} =
-               DataLayer.set_context(RlsResource, q, %{private: %{tenant: "t9"}})
+      tenant = "11111111-1111-4111-8111-111111111111"
+
+      assert {:ok, %Query{tenant: ^tenant, tenant_value: ^tenant}} =
+               DataLayer.set_context(RlsResource, q, %{private: %{tenant: tenant}})
+
+      assert {:error, %TenantRequired{resource: RlsResource}} =
+               DataLayer.set_context(RlsResource, q, %{})
     end
 
-    test "empty bulk_create batch on an RLS-on resource returns the pre-S6 success (not a fail-closed error)" do
-      # An empty batch has zero scoping surface (no DB touch, nothing written), so
-      # it must NOT route into with_rls's blank-tenant fail-closed. It short-circuits
-      # to the pre-S6 result `:ok` — the same as an RLS-off resource. This path is
-      # DB-free (do_bulk_create(_, _, [], _) -> :ok), so no Sandbox is required.
+    test "an empty bulk create has no tenant scope to enforce" do
       assert :ok == DataLayer.bulk_create(RlsResource, [], %{})
     end
   end
 
-  describe "sort capability on binary storage (S7)" do
+  describe "sort capability on binary storage" do
     test "binary storage is not sortable; everything else still is" do
       refute AshAge.DataLayer.can?(nil, {:sort, :binary})
       assert AshAge.DataLayer.can?(nil, {:sort, :string})
@@ -278,7 +276,7 @@ defmodule AshAge.DataLayerTest do
     end
   end
 
-  describe "StaleRecord redaction + binary PK serialization (S7)" do
+  describe "StaleRecord redaction + binary PK serialization" do
     test "redacted_filter replaces every PK value with a placeholder" do
       secret = <<0, 255, 7>>
 
@@ -289,7 +287,7 @@ defmodule AshAge.DataLayerTest do
     end
   end
 
-  describe "JSON-encodability pre-check (S7)" do
+  describe "JSON-encodability pre-check" do
     test "a :map value holding raw bytes yields the attr name, never the value" do
       secret = <<0, 255, 9>>
 
@@ -340,7 +338,7 @@ defmodule AshAge.DataLayerTest do
     end
   end
 
-  describe "sensitive DSL option (S7)" do
+  describe "sensitive DSL option" do
     defmodule Classified do
       use Ash.Resource,
         domain: AshAge.TestDomain,

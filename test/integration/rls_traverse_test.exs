@@ -2,35 +2,19 @@
 # SPDX-License-Identifier: MIT
 
 defmodule AshAge.Integration.RlsTraverseTest do
-  @moduledoc """
-  Case B — live proof that traverse's `with_rls` routing RLS-scopes a live
-  traversal (deferred from Task 6). The SOURCE is an `rls_guc` `:attribute`
-  resource with a manual `Traverse` relationship; traverse routes its read through
-  `DataLayer.with_rls(source, context.tenant, repo, ...)`, which opens
-  `repo.transaction` and `set_config`s the GUC on that pinned connection.
-
-  To exercise RLS as the DB-enforced barrier the traversal runs under a throwaway
-  non-superuser role. The role is set in an outer `TestRepo.transaction`; the
-  Ash load in the same process reuses that pinned connection, so traverse's nested
-  `with_rls` transaction sets the GUC on the SAME backend the SET LOCAL ROLE
-  applies to.
-
-  SCOPE / redundancy finding (verified live via a temporary `BYPASSRLS` probe):
-  for an `:attribute` `rls_guc` source the two scoping layers are REDUNDANT and
-  cannot be independently isolated by a black-box traversal. Traverse's per-hop
-  `:attribute` UNION scope (`b.tenant_id = $tenant`) and the RLS policy
-  (`extract(properties,'tenant_id') = current_setting(guc)`) read the SAME property
-  against the SAME tenant value, so either alone hides the cross-tenant destination
-  — a `BYPASSRLS` role still returns `["b"]`. This test therefore proves the
-  COMPOSED live fail-closed guarantee (traverse under RLS+role never surfaces a
-  cross-tenant destination) rather than the RLS layer in isolation. The RLS-routing
-  seam's own RED-capability is carried DB-free by the `wrap_traverse_error/1` unit
-  tests (the error-normalization boundary the `with_rls` wrap adds), per the scope
-  note in `test/ash_age/manual_relationships/traverse_test.exs`.
-  """
+  @moduledoc false
   use AshAge.DataCase, async: false
   import AshAge.RlsRoleHelper
   @moduletag :integration
+
+  defmodule Tenant do
+    @moduledoc false
+    defstruct [:id]
+
+    defimpl Ash.ToTenant do
+      def to_tenant(%{id: id}, _resource), do: "org_#{id}"
+    end
+  end
 
   defmodule TNode do
     use Ash.Resource,
@@ -48,13 +32,16 @@ defmodule AshAge.Integration.RlsTraverseTest do
     multitenancy do
       strategy(:attribute)
       attribute(:tenant_id)
+      parse_attribute({__MODULE__, :parse_tenant, []})
     end
 
     attributes do
       uuid_primary_key(:id)
-      attribute(:tenant_id, :uuid, allow_nil?: false, public?: true)
+      attribute(:tenant_id, :integer, source: :organization, allow_nil?: false, public?: true)
       attribute(:name, :string, public?: true)
     end
+
+    def parse_tenant("org_" <> id), do: String.to_integer(id)
 
     relationships do
       has_many :reachable, __MODULE__ do
@@ -74,16 +61,19 @@ defmodule AshAge.Integration.RlsTraverseTest do
   end
 
   @role "ash_age_rls_traverse_role"
-  @t1 "11111111-1111-1111-1111-111111111111"
-  @t2 "22222222-2222-2222-2222-222222222222"
+  @t1 "org_7"
+  @t2 "org_8"
 
-  test "traverse routes through with_rls: in-tenant destinations reached, cross-tenant RLS-hidden" do
+  test "traversal and RLS use the parsed discriminator and its physical property" do
     with_graph(
       "itest_rls_traverse",
       fn ->
         {:ok, a} = create(TNode, %{name: "a"}, @t1)
         {:ok, b} = create(TNode, %{name: "b"}, @t1)
         {:ok, x} = create(TNode, %{name: "x"}, @t2)
+
+        assert a.tenant_id == 7
+        assert x.tenant_id == 8
 
         # a(t1) -> b(t1): in-tenant edge.  a(t1) -> x(t2): OUT-OF-BAND cross-tenant edge.
         link(a.id, b.id)
@@ -96,7 +86,9 @@ defmodule AshAge.Integration.RlsTraverseTest do
         try do
           {:ok, names} =
             in_role_txn(@role, fn ->
-              {:ok, [loaded]} = Ash.load([a], :reachable, tenant: @t1)
+              tenant = %Tenant{id: 7}
+              assert %{name: "a", tenant_id: 7} = Ash.get!(TNode, a.id, tenant: tenant)
+              {:ok, [loaded]} = Ash.load([a], :reachable, tenant: tenant)
               loaded.reachable |> Enum.map(& &1.name) |> Enum.sort()
             end)
 

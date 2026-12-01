@@ -45,6 +45,7 @@ defmodule AshAge.Integration.UpdateManyTest do
     multitenancy do
       strategy(:attribute)
       attribute(:org_id)
+      parse_attribute({__MODULE__, :parse_tenant, []})
     end
 
     age do
@@ -52,6 +53,8 @@ defmodule AshAge.Integration.UpdateManyTest do
       repo AshAge.TestRepo
       label :TenantWidget
     end
+
+    def parse_tenant("org_" <> id), do: String.to_integer(id)
 
     attributes do
       # `org_id` is the multitenancy discriminator but NOT part of the PK. This
@@ -61,7 +64,7 @@ defmodule AshAge.Integration.UpdateManyTest do
       # were a PK field, the composite-PK scope would exclude B on its own and
       # the test would pass with scope_to_tenant deleted — a vacuous tripwire.)
       uuid_primary_key :id
-      attribute :org_id, :string, allow_nil?: false, public?: true
+      attribute :org_id, :integer, allow_nil?: false, public?: true
       attribute :count, :integer, allow_nil?: false, public?: true
     end
 
@@ -138,7 +141,7 @@ defmodule AshAge.Integration.UpdateManyTest do
     end
 
     test "a no-op batch (no changes) reports existing records as success, not stale" do
-      # Cross-vendor closeout: a no-op update_many group must NOT report existing
+      # A no-op update_many group must not report existing
       # records as stale. The honest path runs a READ (filter + PK) and returns
       # the matched records unchanged; Ash matches them by PK → success.
       with_graph(:itest_update_many, fn ->
@@ -167,7 +170,7 @@ defmodule AshAge.Integration.UpdateManyTest do
   # client-side). An update_many modifying ONLY a skip attr is a true no-op for the
   # graph; it must still report the existing records as success (not stale). The
   # no-op detection keys on the EFFECTIVE changed attrs (after skip rejection),
-  # not raw `changeset.attributes` (cross-vendor delta-4 finding).
+  # rather than raw changeset attributes.
   defmodule SkipWidget do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -222,7 +225,7 @@ defmodule AshAge.Integration.UpdateManyTest do
       # AGE enforces no PK uniqueness, so a duplicate-PK vertex is creatable
       # externally. A bulk update of that PK would SET every physical row (silent
       # multi-row corruption for one logical update) — fail CLOSED instead.
-      # (cross-vendor delta-6/7: dedup masked it; the guard must run on the
+      # (deduplication would mask it, so the guard must run on the
       # default return_records?: false path too.)
       with_graph(:itest_update_many_skip, fn ->
         {:ok, w} = Ash.create(SkipWidget, %{count: 5, computed: "x"})
@@ -247,19 +250,19 @@ defmodule AshAge.Integration.UpdateManyTest do
     end
   end
 
-  describe "cross-tenant isolation (update_many F5 tripwire)" do
+  describe "cross-tenant bulk updates" do
     test "an A-tenant batch does not touch a duplicate-PK row in B's tenant" do
       # AGE enforces NO primary-key uniqueness, so a vertex with org_a's PK can
       # exist in org_b's scope (created externally / by a bug). The synthesized
       # update_many WHERE must carry the tenant discriminator so the SET cannot
       # widen to B's same-PK row. Fabricate the duplicate via raw cypher.
       with_graph(:itest_update_many_tenant, fn ->
-        {:ok, a} = Ash.create(TenantWidget, %{count: 1}, tenant: "org-a")
+        {:ok, a} = Ash.create(TenantWidget, %{count: 1}, tenant: "org_7")
 
         # Inject a B-tenant vertex carrying A's PK (AGE allows it; Ash never would).
         cypher_query(
           :itest_update_many_tenant,
-          "CREATE (:TenantWidget {org_id: 'org-b', id: $id, count: 1})",
+          "CREATE (:TenantWidget {org_id: 8, id: $id, count: 1})",
           %{"id" => a.id}
         )
 
@@ -267,22 +270,22 @@ defmodule AshAge.Integration.UpdateManyTest do
         # sharing a.id (the A row AND the B duplicate) — a silent cross-tenant write.
         assert %Ash.BulkResult{status: :success, error_count: 0} =
                  Ash.update_many(
-                   [{%{org_id: "org-a", id: a.id}, %{count: 99}}],
+                   [{%{org_id: 7, id: a.id}, %{count: 99}}],
                    TenantWidget,
                    :update,
-                   tenant: "org-a",
+                   tenant: "org_7",
                    return_records?: true
                  )
 
         # A's row bumped.
-        assert Ash.get!(TenantWidget, a.id, tenant: "org-a").count == 99
+        assert Ash.get!(TenantWidget, a.id, tenant: "org_7").count == 99
 
         # B's same-PK row UNCHANGED — the discriminator held.
         [b_row] =
           TenantWidget
           |> Ash.Query.for_read(:read)
           |> Ash.Query.filter(count == 1)
-          |> Ash.read!(tenant: "org-b")
+          |> Ash.read!(tenant: "org_8")
 
         assert b_row.id == a.id
         assert b_row.count == 1
@@ -291,7 +294,7 @@ defmodule AshAge.Integration.UpdateManyTest do
 
     test ":attribute update_many with a blank tenant fails closed" do
       with_graph(:itest_update_many_tenant, fn ->
-        {:ok, a} = Ash.create(TenantWidget, %{count: 1}, tenant: "org-a")
+        {:ok, a} = Ash.create(TenantWidget, %{count: 1}, tenant: "org_7")
 
         result =
           Ash.update_many(
@@ -305,7 +308,7 @@ defmodule AshAge.Integration.UpdateManyTest do
 
         assert result.status == :error
         # A's row untouched.
-        assert Ash.get!(TenantWidget, a.id, tenant: "org-a").count == 1
+        assert Ash.get!(TenantWidget, a.id, tenant: "org_7").count == 1
       end)
     end
   end

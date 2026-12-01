@@ -20,7 +20,9 @@ defmodule AshAge.DataLayer.Info do
 
   @doc false
   def execution(resource, context \\ %{}, default \\ nil) do
-    default = default || Process.get({__MODULE__, resource}) || %{repo: repo(resource), timeout: nil}
+    default =
+      default || Process.get({__MODULE__, resource}) || %{repo: repo(resource), timeout: nil}
+
     options = context[:data_layer]
     action_timeout = get_in(context || %{}, [:action, Access.key(:timeout)])
 
