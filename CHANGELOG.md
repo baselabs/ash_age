@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Compose existing repo connection hooks with AGE session setup during installation.
 
-- Register agtype in existing Postgrex types definitions while preserving their extensions and options.
+- Register agtype in existing Postgrex types definitions while preserving their extensions and
+  options.
 
 - Preserve the host's configured Ash string-length basis during installation.
 
