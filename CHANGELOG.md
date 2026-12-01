@@ -25,6 +25,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Honor Ash attribute `source:` for graph properties, identity indexes, and tenant RLS policies.
+  Before upgrading a graph written with a different logical and source name, stop writers, back
+  up the graph, and check that the source property is unused on that label. In each affected
+  graph and label (including each tenant graph), copy the data and remove the old property.
+  For `attribute :title, :string, source: :display_title`:
+
+  ```sql
+  SELECT * FROM ag_catalog.cypher('my_graph', $$
+    MATCH (n:Item) WHERE n.`title` IS NOT NULL
+    SET n.`display_title` = n.`title`
+    REMOVE n.`title`
+    RETURN count(n)
+  $$) AS (updated ag_catalog.agtype);
+  ```
+
+  Drop old identity indexes and any RLS policy/index that references the logical property before
+  rewriting, in a maintenance transaction with a role able to update all affected rows. For
+  identity indexes, use the names from `AshAge.Identity.indexes/2` and regenerate the identity
+  migration for every affected graph. For RLS, drop `ash_age_tenant_isolation` on the label and
+  its old property index, then apply `AshAge.Migration.enable_tenant_rls/2` for the resource.
+  Rebuild those database objects before restoring application traffic. When renaming multiple
+  properties that overlap, copy them to unused temporary property names first.
+
 - Honor upsert identities, partial predicates, conflict conditions, and update fields and defaults.
 - Support bulk upserts and correlate inserted, updated, and skipped records with their inputs.
 - Enforce primary keys and Ash identities with PostgreSQL unique indexes. On existing graphs, run

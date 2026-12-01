@@ -6,6 +6,8 @@ defmodule AshAge.Query do
   Query structure for AGE graph queries.
   """
 
+  alias AshAge.DataLayer.Info
+
   defstruct [
     :resource,
     :graph,
@@ -53,7 +55,7 @@ defmodule AshAge.Query do
       ["MATCH (n:#{label})"] ++
         build_where_clause(where_parts) ++
         ["RETURN n"] ++
-        build_order_by(query.sort) ++
+        build_order_by(query) ++
         build_skip(query.offset) ++
         build_limit(query.limit)
 
@@ -79,7 +81,8 @@ defmodule AshAge.Query do
     {sub_parts, query} = sub_filter_clause(aggregate, query)
     where_parts = main_parts ++ sub_parts
 
-    expr = AshAge.Query.Aggregate.expr({aggregate.kind, aggregate.field, uniq_opts(aggregate)})
+    field = resolve_property(query, aggregate.field)
+    expr = AshAge.Query.Aggregate.expr({aggregate.kind, field, uniq_opts(aggregate)})
 
     parts =
       ["MATCH (n:#{label})"] ++
@@ -134,7 +137,7 @@ defmodule AshAge.Query do
 
     base = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts)
 
-    modifiers = build_order_by(query.sort) ++ build_skip(query.offset) ++ build_limit(query.limit)
+    modifiers = build_order_by(query) ++ build_skip(query.offset) ++ build_limit(query.limit)
     scope = if modifiers == [], do: base, else: base ++ ["WITH n" | modifiers]
     delete = if return_records?, do: ["DETACH DELETE n", "RETURN n"], else: ["DETACH DELETE n"]
 
@@ -180,7 +183,7 @@ defmodule AshAge.Query do
       pk_fields
       |> Enum.with_index()
       |> Enum.map_join(", ", fn {f, i} ->
-        "n.`#{AshAge.Migration.validate_identifier!(f)}` AS pk#{i}"
+        "n.`#{resolve_property(query, f)}` AS pk#{i}"
       end)
 
     base = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts)
@@ -195,7 +198,7 @@ defmodule AshAge.Query do
   defp update_slice(query) do
     # The physical vertex ID breaks ties so the check and SET select the same rows.
     order =
-      case build_order_by(query.sort) do
+      case build_order_by(query) do
         [] -> "ORDER BY id(n)"
         [order] -> order <> ", id(n)"
       end
@@ -249,17 +252,17 @@ defmodule AshAge.Query do
     ["WHERE " <> Enum.join(parts, " AND ")]
   end
 
-  defp build_order_by([]), do: []
+  defp build_order_by(%{sort: []}), do: []
 
-  defp build_order_by(sort_clauses) do
+  defp build_order_by(query) do
     order =
-      Enum.map_join(sort_clauses, ", ", fn {field, direction} ->
+      Enum.map_join(query.sort, ", ", fn {field, direction} ->
         # Field names are interpolated into the cypher body — validate AND
         # backtick-quote (a Cypher-keyword field like `count` collides with the
         # count() aggregate, same as property refs elsewhere). Any `:desc*`
         # direction is DESC (`:desc_nils_first`/`:desc_nils_last` are descending
         # variants — AGE has no NULLS FIRST/LAST syntax, so map to DESC, NOT ASC).
-        field = AshAge.Migration.validate_identifier!(field)
+        field = resolve_property(query, field)
 
         dir =
           if is_atom(direction) and String.starts_with?(to_string(direction), "desc"),
@@ -271,6 +274,13 @@ defmodule AshAge.Query do
 
     ["ORDER BY " <> order]
   end
+
+  defp resolve_property(_query, nil), do: nil
+
+  defp resolve_property(%{resource: nil}, field),
+    do: AshAge.Migration.validate_identifier!(field)
+
+  defp resolve_property(%{resource: resource}, field), do: Info.property(resource, field)
 
   defp build_skip(nil), do: []
   defp build_skip(offset) when is_integer(offset) and offset >= 0, do: ["SKIP #{offset}"]

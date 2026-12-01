@@ -14,6 +14,35 @@ defmodule AshAge.DataLayer.TransformersTest do
 
   alias AshAge.DataLayer.Info
 
+  defmodule Sourced do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:sourced_attributes)
+      repo(AshAge.TestRepo)
+      skip([:scratch])
+    end
+
+    attributes do
+      uuid_primary_key(:id, source: :node_id)
+      attribute(:title, :string, source: :param4)
+      attribute(:scratch, :string)
+    end
+  end
+
+  test "persists properties, names, type specs and physical parameter reservations" do
+    assert Info.attribute_map(Sourced) == %{id: "node_id", title: "param4"}
+    assert Info.property_map(Sourced) == %{"node_id" => :id, "param4" => :title}
+    assert %{title: {Ash.Type.String, _}} = Info.attribute_types(Sourced)
+    assert Info.parameter_reservations(Sourced) == %{"node_id" => nil, "param4" => nil}
+
+    assert [%{create: ddl}] = AshAge.Identity.indexes(Sourced, :sourced_attributes)
+    assert ddl =~ ~s|'"node_id"'|
+  end
+
   describe "ValidateGraph" do
     test "a graph name that is not a valid AGE identifier fails compilation" do
       # Transformer DslErrors RAISE out of the defmodule (they are not downgraded

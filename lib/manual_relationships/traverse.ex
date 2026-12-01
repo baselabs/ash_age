@@ -21,8 +21,8 @@ defmodule AshAge.ManualRelationships.Traverse do
   every node (`a`, unlabeled intermediates `m1..m(len-1)`, `b`) and AND-ing
   `<node>.<attr> = $tenant`, the branches UNIONed (`UNWIND` repeated per branch).
   This AGE build's Cypher parser rejects a bound path variable + `ALL(n IN nodes(p)
-  WHERE …)` (probe P-S5b), so the per-hop predicate is unavailable; the UNION
-  expansion is the equivalent, probe-validated (P-S5b-UNION) scoping. Values reach
+  WHERE …)`, so the per-hop predicate is unavailable; the UNION
+  expansion is the equivalent, scoping. Values reach
   Cypher only as parameters; every identifier is `validate_identifier!`-checked.
   """
   @behaviour Ash.Resource.ManualRelationship
@@ -107,7 +107,7 @@ defmodule AshAge.ManualRelationships.Traverse do
       src_pkey = Ash.Resource.Info.primary_key(source)
       src_types = Info.attribute_types(source)
       dest_pkey = Ash.Resource.Info.primary_key(dest)
-      ids = Enum.uniq(Enum.map(records, &encode_id(&1, src_pkey, src_types)))
+      ids = Enum.uniq(Enum.map(records, &encode_id(&1, source, src_pkey, src_types)))
 
       spec = %{
         direction: direction,
@@ -116,8 +116,8 @@ defmodule AshAge.ManualRelationships.Traverse do
         max_depth: max_depth,
         src_label: Info.label(source),
         dest_label: Info.label(dest),
-        src_pkey: src_pkey,
-        dest_pkey: dest_pkey,
+        src_pkey: Enum.map(src_pkey, &Info.property(source, &1)),
+        dest_pkey: Enum.map(dest_pkey, &Info.property(dest, &1)),
         tenant_attr: tenant_attr,
         tenant: tenant,
         per_hop_scope?: not is_nil(tenant_attr),
@@ -235,7 +235,7 @@ defmodule AshAge.ManualRelationships.Traverse do
 
   defp attr(resource) do
     if strategy(resource) == :attribute do
-      to_string(Ash.Resource.Info.multitenancy_attribute(resource))
+      Info.property(resource, Ash.Resource.Info.multitenancy_attribute(resource))
     end
   end
 
@@ -272,9 +272,9 @@ defmodule AshAge.ManualRelationships.Traverse do
       )
 
     if spec.per_hop_scope? do
-      # :attribute — AGE lacks ALL(nodes(p)) (probe P-S5b), so expand to a
+      # :attribute — AGE lacks ALL(nodes(p)), so expand to a
       # fixed-length UNION: one basic-MATCH branch per length, every node scoped
-      # to $tenant, UNWIND repeated per branch (P-S5b-UNION validated this shape).
+      # to $tenant, UNWIND repeated per branch.
       # UNION ALL (not UNION) preserves per-path fan-out across branches so
       # `row_count` stays pre-dedup; key pairs are deduplicated after the query.
       attr = Migration.validate_identifier!(spec.tenant_attr)
@@ -295,7 +295,7 @@ defmodule AshAge.ManualRelationships.Traverse do
 
       {cypher, %{"ids" => spec.ids, "tenant" => spec.tenant}}
     else
-      # :context / no multitenancy — the P-S5a-proven single variable-length MATCH.
+      # :context / no multitenancy — a single variable-length MATCH.
       pattern =
         pattern(spec.direction, src_label, dest_label, edge_label, spec.min_depth, spec.max_depth)
 
@@ -450,13 +450,11 @@ defmodule AshAge.ManualRelationships.Traverse do
 
   # --- helpers ---
 
-  # One `$ids` entry: source-PK fields stringified and serialized by attribute
-  # type (Cast.serialize_value/2) so the param matches the STORED form — binary
-  # PKs are `$age64$`-tagged, date/datetime PKs ISO8601 (S7). The RETURN side
-  # coerces back via Cast.coerce_value/2, preserving the F3 raw-record-value key.
-  defp encode_id(record, src_pkey, src_types) do
+  # Use stored properties in the path query and logical names in returned keys.
+  defp encode_id(record, resource, src_pkey, src_types) do
     Map.new(src_pkey, fn field ->
-      {to_string(field), Cast.serialize_value(Map.get(record, field), Map.get(src_types, field))}
+      value = Cast.serialize_value(Map.get(record, field), Map.get(src_types, field))
+      {Info.property(resource, field), value}
     end)
   end
 

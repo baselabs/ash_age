@@ -209,7 +209,8 @@ defmodule AshAge.DataLayer do
     transformers: [
       AshAge.DataLayer.Transformers.ValidateGraph,
       AshAge.DataLayer.Transformers.EnsureLabelled,
-      AshAge.DataLayer.Transformers.ValidateLabelFormat
+      AshAge.DataLayer.Transformers.ValidateLabelFormat,
+      AshAge.DataLayer.Transformers.PersistAttributes
     ],
     verifiers: [
       AshAge.DataLayer.Verifiers.ValidateMultitenancyAttr,
@@ -364,7 +365,7 @@ defmodule AshAge.DataLayer do
 
     case result do
       {:ok, %{rows: rows}} ->
-        attribute_map = Info.attribute_map(resource)
+        property_map = Info.property_map(resource)
         attribute_types = Info.attribute_types(resource)
 
         records =
@@ -372,7 +373,7 @@ defmodule AshAge.DataLayer do
             vertex = Agtype.decode(agtype_text)
 
             attrs =
-              Cast.vertex_to_resource_attrs(vertex, attribute_map, attribute_types)
+              Cast.vertex_to_resource_attrs(vertex, property_map, attribute_types)
 
             struct(resource, attrs)
           end)
@@ -520,7 +521,7 @@ defmodule AshAge.DataLayer do
   defp create_vertex(resource, repo, label, graph, props) do
     cypher = create_cypher(label, props)
 
-    with {:ok, {sql, bindings}} <- prepare_write(graph, cypher, props, props) do
+    with {:ok, {sql, bindings}} <- prepare_write(resource, graph, cypher, props, props) do
       execute_vertex_create(resource, repo, sql, bindings)
     end
   end
@@ -681,7 +682,7 @@ defmodule AshAge.DataLayer do
     # Match on the resource's full primary key (composite or non-:id supported).
     # `changed_attrs` are reserved so a match param never clobbers a SET param.
     pk = pk_pairs(resource, changeset)
-    {where_clause, match_params} = pk_match_clause(pk, changed_attrs)
+    {where_clause, match_params} = pk_match_clause(stored_pk_fields(resource, pk), changed_attrs)
 
     case changeset_where(changeset, where_clause, Map.merge(changed_attrs, match_params)) do
       {:ok, full_where, params} ->
@@ -733,7 +734,7 @@ defmodule AshAge.DataLayer do
     RETURN n
     """
 
-    with {:ok, {sql, bindings}} <- prepare_write(graph, cypher, params, changed_attrs) do
+    with {:ok, {sql, bindings}} <- prepare_write(resource, graph, cypher, params, changed_attrs) do
       decode_update_result(
         resource,
         redacted_filter(pk),
@@ -749,15 +750,15 @@ defmodule AshAge.DataLayer do
   # atomics) or `{:error, UnsupportedExpression}` (fail-closed).
   defp atomic_set_clauses(_resource, %{atomics: []}, _taken), do: {:ok, [], %{}}
 
-  defp atomic_set_clauses(_resource, changeset, taken) do
+  defp atomic_set_clauses(resource, changeset, taken) do
     initial = %{taken: MapSet.new(taken), count: 0, params: %{}}
 
     result =
       Enum.reduce_while(changeset.atomics, {:ok, [], initial}, fn {attr, value},
                                                                   {:ok, clauses, acc} ->
-        case Expr.translate(value, %{taken: acc.taken, count: acc.count}) do
+        case Expr.translate(value, %{taken: acc.taken, count: acc.count, resource: resource}) do
           {:ok, frag, expr_params} ->
-            attr_str = attr |> to_string() |> tap(&AshAge.Migration.validate_identifier!/1)
+            attr_str = Info.property(resource, attr)
             clause = "n.`#{attr_str}` = #{frag}"
             new_taken = Enum.reduce(Map.keys(expr_params), acc.taken, &MapSet.put(&2, &1))
 
@@ -814,7 +815,7 @@ defmodule AshAge.DataLayer do
         label = validated_label(resource)
 
         pk = pk_pairs(resource, changeset)
-        {where_clause, match_params} = pk_match_clause(pk, %{})
+        {where_clause, match_params} = pk_match_clause(stored_pk_fields(resource, pk), %{})
 
         case changeset_where(changeset, where_clause, match_params) do
           {:ok, full_where, params} ->
@@ -902,6 +903,7 @@ defmodule AshAge.DataLayer do
            prepare_conflict_update(conflict, changeset, props, opts),
          {:ok, {insert, bindings}} <-
            prepare_write(
+             resource,
              graph,
              create_cypher(label, props),
              params,
@@ -975,7 +977,7 @@ defmodule AshAge.DataLayer do
 
     {clauses, query} =
       Enum.map_reduce(values, query, fn {field, value}, query ->
-        field_name = AshAge.Migration.validate_identifier!(field)
+        field_name = Info.property(query.resource, field)
 
         if is_nil(value) do
           {"n.`#{field_name}` IS NULL", query}
@@ -1030,13 +1032,14 @@ defmodule AshAge.DataLayer do
       opts[:upsert_fields] || changeset.context[:private][:upsert_fields] ||
         explicit -- opts.upsert_keys
 
-    picked = Map.take(props, Enum.map(fields, &Atom.to_string/1))
+    properties = Info.attribute_map(changeset.resource)
+    picked = Map.take(props, Map.values(Map.take(properties, fields)))
 
     if map_size(picked) > 0 and touch_upsert_defaults?(changeset, opts) do
       defaults =
         Ash.Changeset.set_defaults(%{changeset | attributes: %{}, defaults: []}, :update, true)
 
-      excluded = Enum.map(opts.upsert_keys, &Atom.to_string/1)
+      excluded = Map.values(Map.take(properties, opts.upsert_keys))
 
       changeset.resource
       |> changeset_to_properties(defaults)
@@ -1191,7 +1194,7 @@ defmodule AshAge.DataLayer do
          attrs =
            Cast.vertex_to_resource_attrs(
              vertex,
-             Info.attribute_map(resource),
+             Info.property_map(resource),
              Info.attribute_types(resource)
            )
 
@@ -1540,7 +1543,7 @@ defmodule AshAge.DataLayer do
         {m, f, a} = Ash.Resource.Info.multitenancy_parse_attribute(resource)
         parsed = apply(m, f, [tenant | a])
         {query, param} = AshAge.Query.add_param(query, parsed)
-        key = attr |> to_string() |> AshAge.Migration.validate_identifier!()
+        key = Info.property(resource, attr)
         %{query | filters: query.filters ++ ["n.`#{key}` = #{param}"]}
       else
         query
@@ -1564,7 +1567,7 @@ defmodule AshAge.DataLayer do
       type = Map.get(types, pk)
       values = Enum.map(group_changesets, &Cast.serialize_value(pk_value(&1, pk), type))
       {query, param} = AshAge.Query.add_param(query, values)
-      key = pk |> to_string() |> AshAge.Migration.validate_identifier!()
+      key = Info.property(resource, pk)
       %{query | filters: query.filters ++ ["n.`#{key}` IN #{param}"]}
     else
       {disjuncts, query} =
@@ -1589,7 +1592,7 @@ defmodule AshAge.DataLayer do
         {q2, param} =
           AshAge.Query.add_param(q2, Cast.serialize_value(pk_value(changeset, field), type))
 
-        key = field |> to_string() |> AshAge.Migration.validate_identifier!()
+        key = Info.property(query.resource, field)
         {"n.`#{key}` = #{param}", q2}
       end)
 
@@ -1777,13 +1780,13 @@ defmodule AshAge.DataLayer do
 
   # Decode the vertices returned by a query.
   defp decode_records(resource, rows) do
-    attribute_map = Info.attribute_map(resource)
+    property_map = Info.property_map(resource)
     attribute_types = Info.attribute_types(resource)
 
     Enum.map(rows, fn [agtype_text] ->
       agtype_text
       |> Agtype.decode()
-      |> Cast.vertex_to_resource_attrs(attribute_map, attribute_types)
+      |> Cast.vertex_to_resource_attrs(property_map, attribute_types)
       |> then(&struct(resource, &1))
     end)
   end
@@ -1923,6 +1926,10 @@ defmodule AshAge.DataLayer do
     end)
   end
 
+  defp stored_pk_fields(resource, pairs) do
+    Enum.map(pairs, fn {field, value} -> {Info.property(resource, field), value} end)
+  end
+
   @doc false
   # StaleRecord's message inspects its `filter` into logs (Ash stale_record.ex),
   # so the filter carries PK field NAMES only — values are redacted (they can be
@@ -1969,7 +1976,9 @@ defmodule AshAge.DataLayer do
         {:ok, base_where, params}
 
       filter ->
-        case Filter.translate(filter, %AshAge.Query{params: params}) do
+        query = %AshAge.Query{resource: Map.get(changeset, :resource), params: params}
+
+        case Filter.translate(filter, query) do
           {:ok, %AshAge.Query{params: params}, ""} ->
             {:ok, base_where, params}
 
@@ -1992,12 +2001,7 @@ defmodule AshAge.DataLayer do
   # are preserved (Map.merge: `query.params` wins). The seeds are dropped from
   # `where_params` in `run_update_query` before the SET values merge.
   def reserve_attr_params(query, resource) do
-    reserved =
-      resource
-      |> Ash.Resource.Info.attributes()
-      |> Map.new(fn %{name: name} -> {Atom.to_string(name), nil} end)
-
-    %{query | params: Map.merge(reserved, query.params)}
+    %{query | params: Map.merge(Info.parameter_reservations(resource), query.params)}
   end
 
   # Decodes the AGE result of an update's `MATCH ... SET ... RETURN n`. A returned
@@ -2007,13 +2011,13 @@ defmodule AshAge.DataLayer do
   # lookups; StaleRecord is the record-mutation signal, and Ash's bulk paths
   # pattern-match it). Mirrors the reference ETS data layer.
   defp decode_update_result(resource, _filter, {:ok, %{rows: [[vertex_text]]}}) do
-    attribute_map = Info.attribute_map(resource)
+    property_map = Info.property_map(resource)
     attribute_types = Info.attribute_types(resource)
 
     attrs =
       vertex_text
       |> Agtype.decode()
-      |> Cast.vertex_to_resource_attrs(attribute_map, attribute_types)
+      |> Cast.vertex_to_resource_attrs(property_map, attribute_types)
 
     {:ok, struct(resource, attrs)}
   end
@@ -2200,19 +2204,22 @@ defmodule AshAge.DataLayer do
 
   @doc false
   # Identifies the offending attribute after encoding a bind document fails.
-  def encode_check(props) do
+  def encode_check(props, resource \\ nil) do
     case Enum.find(props, fn {_key, value} -> match?({:error, _}, Parameterized.encode(value)) end) do
       nil -> :ok
-      {key, _value} -> {:error, String.to_existing_atom(key)}
+      {key, _value} -> {:error, encoded_field(resource, key)}
     end
   end
+
+  defp encoded_field(nil, key), do: String.to_existing_atom(key)
+  defp encoded_field(resource, key), do: Map.fetch!(Info.property_map(resource), key)
 
   @doc false
   # First offending attribute name across a bulk batch's `{changeset, props}`
   # entries, or nil when every row passes encode_check/1.
-  def first_encode_failure(entries) do
+  def first_encode_failure(entries, resource \\ nil) do
     Enum.find_value(entries, fn {_cs, props} ->
-      case encode_check(props) do
+      case encode_check(props, resource) do
         {:error, attr} -> attr
         :ok -> nil
       end
@@ -2223,13 +2230,13 @@ defmodule AshAge.DataLayer do
     InvalidAttribute.exception(field: attr, message: redact_db_error(:params_not_json_encodable))
   end
 
-  defp prepare_write(graph, cypher, params, props) do
+  defp prepare_write(resource, graph, cypher, params, props) do
     case Parameterized.safe_build(graph, cypher, params, v: :agtype) do
       {:ok, _} = statement ->
         statement
 
       {:error, reason} ->
-        {:error, write_encoding_error(reason, first_encode_failure([{nil, props}]))}
+        {:error, write_encoding_error(reason, first_encode_failure([{nil, props}], resource))}
     end
   end
 
@@ -2245,15 +2252,14 @@ defmodule AshAge.DataLayer do
   end
 
   defp changeset_to_properties(resource, changeset) do
-    skip = Info.skip(resource)
     types = Info.attribute_types(resource)
+    properties = Info.attribute_map(resource)
 
-    changeset.attributes
-    |> Enum.reject(fn {key, _} -> key in skip end)
-    |> Enum.map(fn {key, value} ->
-      {Atom.to_string(key), serialize_value(value, Map.get(types, key))}
-    end)
-    |> Map.new()
+    for {name, value} <- changeset.attributes,
+        {:ok, property} <- [Map.fetch(properties, name)],
+        into: %{} do
+      {property, serialize_value(value, Map.fetch!(types, name))}
+    end
   end
 
   @doc false
@@ -2305,7 +2311,7 @@ defmodule AshAge.DataLayer do
     # Property maps are paired with their changeset so returned vertices can be
     # stamped with the changeset's bulk_create_index for Ash's record→changeset
     # mapping.
-    with {:ok, groups} <- prepare_bulk_groups(graph, label, group_bulk_entries(entries)) do
+    with {:ok, groups} <- prepare_bulk_groups(resource, graph, label, group_bulk_entries(entries)) do
       run_bulk_groups(resource, repo, groups, return_records?)
     end
   end
@@ -2356,7 +2362,7 @@ defmodule AshAge.DataLayer do
   defp bulk_upsert_result({:ok, _record}, _changeset, _opts, acc), do: {:cont, {:ok, acc}}
   defp bulk_upsert_result({:error, _} = error, _changeset, _opts, _acc), do: {:halt, error}
 
-  defp prepare_bulk_groups(graph, label, groups) do
+  defp prepare_bulk_groups(resource, graph, label, groups) do
     groups
     |> Enum.reduce_while({:ok, []}, fn {keys, entries}, {:ok, acc} ->
       cypher = bulk_create_cypher(label, keys)
@@ -2367,7 +2373,7 @@ defmodule AshAge.DataLayer do
           {:cont, {:ok, [{entries, statement} | acc]}}
 
         {:error, reason} ->
-          {:halt, {:error, write_encoding_error(reason, first_encode_failure(entries))}}
+          {:halt, {:error, write_encoding_error(reason, first_encode_failure(entries, resource))}}
       end
     end)
     |> case do
@@ -2438,7 +2444,7 @@ defmodule AshAge.DataLayer do
   # corresponds to the Nth entry in this group; Ash then reassembles cross-group
   # order via `bulk_create_index`.
   defp decode_bulk_records(resource, group_entries, result_rows) do
-    attribute_map = Info.attribute_map(resource)
+    property_map = Info.property_map(resource)
     attribute_types = Info.attribute_types(resource)
 
     group_entries
@@ -2447,7 +2453,7 @@ defmodule AshAge.DataLayer do
       attrs =
         vertex_text
         |> Agtype.decode()
-        |> Cast.vertex_to_resource_attrs(attribute_map, attribute_types)
+        |> Cast.vertex_to_resource_attrs(property_map, attribute_types)
 
       record = struct(resource, attrs)
 

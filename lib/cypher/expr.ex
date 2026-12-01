@@ -20,7 +20,7 @@ defmodule AshAge.Cypher.Expr do
   Param names are positional (`p0`, `p1`, …) allocated against the caller's
   `taken` set so they cannot collide with attribute-name params at the JSON
   boundary (an atom `:p0` and string `"p0"` in the merged param map would
-  produce a duplicate JSON key, silently dropping one value — plan-review N1).
+  produce a duplicate JSON key, silently dropping one value).
   """
 
   alias Ash.Query.BooleanExpression
@@ -49,6 +49,7 @@ defmodule AshAge.Cypher.Expr do
   }
 
   alias Ash.Query.Ref
+  alias AshAge.DataLayer.Info
   alias AshAge.Errors.UnsupportedExpression
   alias AshAge.Type.Cast
 
@@ -63,8 +64,8 @@ defmodule AshAge.Cypher.Expr do
   positional names against them.
   """
   @spec translate(term(), acc()) :: result()
-  def translate(expr, %{taken: taken, count: count}) do
-    internal = %{taken: taken, count: count, params: %{}}
+  def translate(expr, %{taken: taken, count: count} = acc) do
+    internal = %{taken: taken, count: count, params: %{}, resource: Map.get(acc, :resource)}
 
     case do_translate(expr, internal) do
       {:ok, frag, acc} -> {:ok, frag, acc.params}
@@ -76,9 +77,9 @@ defmodule AshAge.Cypher.Expr do
 
   # A bare resource-attribute ref: relationship_path empty. Backtick-quote the
   # validated attr name — mandatory, since `n.count` (keyword) mis-parses.
-  defp do_translate(%Ref{relationship_path: [], attribute: %{name: name}}, acc)
+  defp do_translate(%Ref{relationship_path: [], attribute: %{name: name} = attr}, acc)
        when is_atom(name) or is_binary(name) do
-    name_str = to_string(name)
+    name_str = Info.reference_property(acc.resource, attr)
 
     case validate(name_str) do
       :ok -> {:ok, "n.`#{name_str}`", acc}
@@ -137,7 +138,7 @@ defmodule AshAge.Cypher.Expr do
   # type, so a binary-storage literal is `$age64$`-tagged (matches the stored wire
   # form), a date is ISO8601, etc. — the same encoder the read filter path uses.
   # Without this, `expr(secret == ^binary)` against a binary-storage attr would
-  # store the raw bytes and silently never match (cross-vendor finding). If both
+  # store the raw bytes and silently never match. If both
   # sides are refs (attr-to-attr) or neither is a typed ref, fall back to raw
   # binop (the existing behavior).
   defp do_translate(%Eq{left: left, right: right}, acc),
@@ -148,7 +149,7 @@ defmodule AshAge.Cypher.Expr do
 
   # Range ops reject binary-storage attrs: the $age64$ base64 wire form is not
   # byte-order-preserving, so a range comparison silently returns wrong results
-  # (S7 invariant, mirrored from Filter.translate's rangeable/2).
+  # (the filter translator applies the same restriction).
   defp do_translate(%GreaterThan{left: %Ref{attribute: attr} = left, right: right}, acc),
     do: range_compare(left, ">", right, attr, acc)
 
@@ -327,7 +328,7 @@ defmodule AshAge.Cypher.Expr do
         # :date/:datetime/:naive_datetime/:time — all handled by
         # Cast.serialize_value (binary → $age64$, dates → ISO8601). Without this
         # a date literal in an atomic-expr equality fell to the catch-all reject
-        # even though Cast supports it (cross-vendor delta-6 finding).
+        # even though Cast supports it.
         alloc_param(acc, Cast.serialize_value(node, type))
 
       true ->
@@ -460,11 +461,7 @@ defmodule AshAge.Cypher.Expr do
 
   defp unsupported(node, reason), do: UnsupportedExpression.exception(node: node, reason: reason)
 
-  # Structural label for the `node` field of `UnsupportedExpression` (whose
-  # message inspects `node`). A struct → its module; anything else → a fixed
-  # `:value` atom — NEVER the bare value, which could be PII/secret (cross-vendor
-  # closeout finding: the prior `{:value, other}` captured + inspected the value,
-  # contradicting the value-free error boundary).
+  # Use the struct module or a fixed label so the error cannot expose a value.
   defp node_label(%{__struct__: mod}), do: mod
   defp node_label(_other), do: :value
 end

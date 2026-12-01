@@ -37,20 +37,13 @@ defmodule AshAge.Changes.EdgeCypher do
   # destinations must have a single-attribute PK.
   def destination_pk!(resource) do
     case Ash.Resource.Info.primary_key(resource) do
-      [single] -> single |> to_string() |> Migration.validate_identifier!()
+      [single] -> Info.property(resource, single)
       _ -> raise ArgumentError, "edge destinations must have a single-attribute primary key"
     end
   end
 
   @doc false
-  # Destination endpoint values serialized by the DESTINATION RESOURCE's PK
-  # attribute type — the `to:` argument's declared type does not govern the
-  # stored wire form (spec C6). Resolves the PK and type spec ONCE for the
-  # whole list (the edge write loops run once per destination; per-id
-  # re-introspection was the S7-closeout O1 advisory). Single-attribute PK is
-  # enforced by destination_pk! at the build site, so this match cannot fail.
-  # Shared by CreateEdge and DestroyEdge for the same anti-divergence reason
-  # as source_key/2.
+  # Use the destination PK type for matching, regardless of the action argument type.
   def serialize_destination_ids(destination, dest_ids) do
     [dest_pk_attr] = Ash.Resource.Info.primary_key(destination)
     spec = Map.get(Info.attribute_types(destination), dest_pk_attr)
@@ -68,7 +61,7 @@ defmodule AshAge.Changes.EdgeCypher do
     resource
     |> Ash.Resource.Info.primary_key()
     |> Map.new(fn f ->
-      {to_string(f), Cast.serialize_value(Map.get(record, f), Map.get(types, f))}
+      {Info.property(resource, f), Cast.serialize_value(Map.get(record, f), Map.get(types, f))}
     end)
   end
 
@@ -140,7 +133,7 @@ defmodule AshAge.Changes.EdgeCypher do
         spec = Map.fetch!(Info.attribute_types(resource), attr)
         {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
         value = apply(module, function, [tenant | args])
-        {:ok, attr, Cast.serialize_value(value, spec)}
+        {:ok, Info.property(resource, attr), Cast.serialize_value(value, spec)}
 
       _ ->
         {:ok, nil, nil}

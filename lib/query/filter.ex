@@ -24,6 +24,7 @@ defmodule AshAge.Query.Filter do
   - Exists subqueries
   """
 
+  alias AshAge.DataLayer.Info
   alias AshAge.Errors.UnsupportedFilter
   alias AshAge.Query
   alias AshAge.Type.Cast
@@ -96,7 +97,7 @@ defmodule AshAge.Query.Filter do
     with :ok <- rangeable(attr, mod),
          :ok <- require_literal(value, mod, attr) do
       {query, right} = operand(query, cast_value(value, attr), source)
-      {:ok, query, comparison(prop_ref(attr, source), @comparisons[mod], right, source)}
+      {:ok, query, comparison(prop_ref(attr, query, source), @comparisons[mod], right, source)}
     end
   end
 
@@ -121,7 +122,7 @@ defmodule AshAge.Query.Filter do
        when is_list(values) do
     with :ok <- require_literal(values, Ash.Query.Operator.In, attr) do
       {query, right} = operand(query, Enum.map(values, &cast_value(&1, attr)), source)
-      {:ok, query, comparison(prop_ref(attr, source), "IN", right, source)}
+      {:ok, query, comparison(prop_ref(attr, query, source), "IN", right, source)}
     end
   end
 
@@ -131,7 +132,7 @@ defmodule AshAge.Query.Filter do
          query,
          source
        ) do
-    {:ok, query, "#{prop_ref(attr, source)} IS NULL"}
+    {:ok, query, "#{prop_ref(attr, query, source)} IS NULL"}
   end
 
   defp do_translate(
@@ -139,7 +140,7 @@ defmodule AshAge.Query.Filter do
          query,
          source
        ) do
-    {:ok, query, "#{prop_ref(attr, source)} IS NOT NULL"}
+    {:ok, query, "#{prop_ref(attr, query, source)} IS NOT NULL"}
   end
 
   # String-function predicates. openCypher's CONTAINS / STARTS WITH / ENDS WITH
@@ -165,7 +166,7 @@ defmodule AshAge.Query.Filter do
     with :ok <- require_literal(value, @string_predicates[mod], attr),
          :ok <- string_predicate_case_sensitive(mod, attr, value) do
       {query, right} = operand(query, cast_value(value, attr), source)
-      {:ok, query, comparison(prop_ref(attr, source), @string_predicates[mod], right, source)}
+      {:ok, query, comparison(prop_ref(attr, query, source), @string_predicates[mod], right, source)}
     end
   end
 
@@ -255,14 +256,15 @@ defmodule AshAge.Query.Filter do
   # `validate_identifier!/1` raises on a malformed name, which is correct here:
   # the name came from a compiled resource attribute, so a failure is a
   # programmer error, not a user input to redact.
-  defp prop_ref(attr, :vertex) do
-    "n.`#{AshAge.Migration.validate_identifier!(attr.name)}`"
+  defp prop_ref(attr, query, :vertex) do
+    "n.`#{validated_property(query, attr)}`"
   end
 
-  defp prop_ref(attr, {:index, properties}), do: index_property(Map.fetch!(properties, attr.name))
+  defp prop_ref(attr, _query, {:index, properties}),
+    do: index_property(Map.fetch!(properties, attr.name))
 
-  defp prop_ref(attr, props) when is_map(props) do
-    key = AshAge.Migration.validate_identifier!(attr.name)
+  defp prop_ref(attr, query, props) when is_map(props) do
+    key = validated_property(query, attr)
     if Map.has_key?(props, key), do: "$#{key}", else: "null"
   end
 
@@ -275,6 +277,10 @@ defmodule AshAge.Query.Filter do
   # The stored form of a binary-storage value is `$age64$` + base64, and base64
   # is NOT byte-order-preserving — a range comparison on the stored form returns
   # silently wrong results. Reject it as unsupported (structural error, no value).
+  defp validated_property(query, attr) do
+    AshAge.Migration.validate_identifier!(Info.reference_property(query.resource, attr))
+  end
+
   defp rangeable(_attr, operator)
        when operator in [Ash.Query.Operator.Eq, Ash.Query.Operator.NotEq],
        do: :ok

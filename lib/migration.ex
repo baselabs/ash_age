@@ -266,7 +266,7 @@ defmodule AshAge.Migration do
       repo,
       to_string(AshAge.DataLayer.Info.graph(resource)),
       to_string(AshAge.DataLayer.Info.label(resource)),
-      to_string(Ash.Resource.Info.multitenancy_attribute(resource)),
+      AshAge.DataLayer.Info.property(resource, Ash.Resource.Info.multitenancy_attribute(resource)),
       guc
     )
   end

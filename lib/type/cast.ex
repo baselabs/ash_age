@@ -78,29 +78,27 @@ defmodule AshAge.Type.Cast do
   Converts a vertex to a map of resource attributes.
 
   - Extracts `vertex.properties`
-  - Uses `vertex.id` as a fallback for a declared `:id` property
-  - Applies `attribute_map` for any name remapping
+  - Uses `vertex.id` as a fallback for an unsourced `:id` attribute
+  - Applies `property_map` for any name remapping
   - Coerces types based on `attribute_types` (e.g., ISO8601 strings -> Date/DateTime)
   """
   @spec vertex_to_resource_attrs(Vertex.t(), map(), map()) :: map()
-  def vertex_to_resource_attrs(%Vertex{} = vertex, attribute_map, attribute_types) do
-    reverse_map = Map.new(attribute_map, fn {attr_name, prop_name} -> {prop_name, attr_name} end)
-
+  def vertex_to_resource_attrs(%Vertex{} = vertex, property_map, attribute_types) do
     attrs =
       for {key, value} <- vertex.properties,
-          {:ok, attr} <- [Map.fetch(reverse_map, to_string(key))],
+          {:ok, attr} <- [Map.fetch(property_map, to_string(key))],
           into: %{} do
         {attr, coerce_value(value, Map.get(attribute_types, attr))}
       end
 
-    if vertex.id != nil and Map.has_key?(attribute_map, :id) do
+    if vertex.id != nil and Map.get(property_map, "id") == :id do
       Map.put_new(attrs, :id, vertex.id)
     else
       attrs
     end
   end
 
-  def vertex_to_resource_attrs(_other, _attribute_map, _attribute_types), do: %{}
+  def vertex_to_resource_attrs(_other, _property_map, _attribute_types), do: %{}
 
   @doc """
   Coerces a decoded agtype scalar to its Ash attribute `type`.

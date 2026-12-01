@@ -5,12 +5,9 @@ defmodule AshAge.DataLayer.Info do
   @moduledoc """
   Info functions for AGE data layer configuration.
 
-  Reads all values dynamically from the resource's `age do ... end` DSL block
-  via `Spark.Dsl.Extension`. No hard-coded defaults — the DSL schema enforces
-  required options.
+  Reads AGE DSL options and the compiled property mappings for a resource.
   """
 
-  alias Ash.Resource.Info, as: ResourceInfo
   alias Spark.Dsl.Extension
 
   @doc "Gets the graph name for a resource."
@@ -49,30 +46,25 @@ defmodule AshAge.DataLayer.Info do
 
   @doc "Gets the attribute map for a resource (name → graph property name)."
   @spec attribute_map(Ash.Resource.t()) :: %{atom() => String.t()}
-  def attribute_map(resource) do
-    skip_attrs = skip(resource)
+  def attribute_map(resource), do: Extension.get_persisted(resource, :age_attribute_map, %{})
 
-    resource
-    |> ResourceInfo.attributes()
-    |> Enum.reject(fn attr -> attr.name in skip_attrs end)
-    |> Map.new(fn attr -> {attr.name, Atom.to_string(attr.name)} end)
-  end
+  @doc false
+  def property_map(resource), do: Extension.get_persisted(resource, :age_property_map, %{})
 
-  @doc """
-  Gets the attribute type specs for a resource (name → `{type, constraints}`).
+  @doc false
+  def property(resource, name), do: Map.fetch!(attribute_map(resource), name)
 
-  Carries constraints so every wire path (`AshAge.Type.Cast.serialize_value`,
-  `coerce_value/2`) resolves storage classes with the SAME inputs the
-  verifiers and range/sort gates use (`Ash.Type.storage_type/2`) — a type
-  whose storage class depends on constraints must never verify one way and
-  encode another.
-  """
+  @doc false
+  def reference_property(nil, attr), do: to_string(Map.get(attr, :source) || attr.name)
+  def reference_property(resource, attr), do: property(resource, attr.name)
+
+  @doc false
+  def parameter_reservations(resource),
+    do: Extension.get_persisted(resource, :age_parameter_reservations, %{})
+
+  @doc "Gets the attribute types and their declared constraints."
   @spec attribute_types(Ash.Resource.t()) :: %{atom() => {Ash.Type.t(), keyword()}}
-  def attribute_types(resource) do
-    resource
-    |> ResourceInfo.attributes()
-    |> Map.new(fn attr -> {attr.name, {attr.type, attr.constraints}} end)
-  end
+  def attribute_types(resource), do: Extension.get_persisted(resource, :age_attribute_types, %{})
 
   defp default_label(resource) do
     resource

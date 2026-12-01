@@ -10,7 +10,7 @@ defmodule AshAge.Type.CastTest do
 
   describe "vertex_to_resource_attrs/3" do
     test "maps known properties to attribute names" do
-      attr_map = %{name: "name", age: "age"}
+      attr_map = %{"name" => :name, "age" => :age}
       types = %{name: :string, age: :integer}
 
       attrs =
@@ -20,7 +20,7 @@ defmodule AshAge.Type.CastTest do
     end
 
     test "preserves a UUID id from properties and does not overwrite it with the vertex id" do
-      attr_map = %{id: "id"}
+      attr_map = %{"id" => :id}
       types = %{id: :uuid}
       uuid = "11111111-1111-1111-1111-111111111111"
 
@@ -35,7 +35,7 @@ defmodule AshAge.Type.CastTest do
     end
 
     test "falls back to the vertex id when properties carry no id" do
-      attrs = Cast.vertex_to_resource_attrs(vertex(%{}, 42), %{id: "id"}, %{id: :integer})
+      attrs = Cast.vertex_to_resource_attrs(vertex(%{}, 42), %{"id" => :id}, %{id: :integer})
       assert attrs == %{id: 42}
     end
 
@@ -43,7 +43,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"name" => "Ada", "private_note" => "old property"}, 42),
-          %{name: "name"},
+          %{"name" => :name},
           %{name: :string, private_note: :string, id: :integer}
         )
 
@@ -51,7 +51,7 @@ defmodule AshAge.Type.CastTest do
     end
 
     test "coerces ISO8601 strings to Date/DateTime by attribute type" do
-      attr_map = %{dob: "dob", seen: "seen"}
+      attr_map = %{"dob" => :dob, "seen" => :seen}
       types = %{dob: :date, seen: :utc_datetime}
 
       attrs =
@@ -75,7 +75,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"payload" => "$age64$" <> Base.encode64(raw)}),
-          %{payload: "payload"},
+          %{"payload" => :payload},
           %{payload: :binary}
         )
 
@@ -88,7 +88,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"b" => "$age64$" <> Base.encode64(raw)}),
-          %{b: "b"},
+          %{"b" => :b},
           %{b: Ash.Type.Binary}
         )
 
@@ -101,7 +101,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"payload" => Cast.encode_binary(raw)}),
-          %{payload: "payload"},
+          %{"payload" => :payload},
           %{payload: :binary}
         )
 
@@ -116,7 +116,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"payload" => legacy}),
-          %{payload: "payload"},
+          %{"payload" => :payload},
           %{payload: :binary}
         )
 
@@ -127,7 +127,7 @@ defmodule AshAge.Type.CastTest do
       attrs =
         Cast.vertex_to_resource_attrs(
           vertex(%{"payload" => "not base64 !!!"}),
-          %{payload: "payload"},
+          %{"payload" => :payload},
           %{payload: :binary}
         )
 
