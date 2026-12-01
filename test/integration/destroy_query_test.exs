@@ -130,13 +130,17 @@ defmodule AshAge.Integration.DestroyQueryTest do
           |> Ash.Query.offset(1)
           |> Ash.Query.limit(1)
 
+        {:ok, data_layer_query} = Ash.Query.data_layer_query(query)
+        changeset = Ash.Changeset.for_destroy(middle, :destroy)
+
         statements =
           capture_sql(fn ->
-            assert %Ash.BulkResult{status: :success, records: [deleted]} =
-                     Ash.bulk_destroy!(query, :destroy, %{},
-                       strategy: [:atomic],
+            # Ash streams the public bulk action when the layer cannot embed
+            # errors in a query. Exercise the data-layer callback here.
+            assert {:ok, [deleted]} =
+                     Ash.DataLayer.destroy_query(data_layer_query, changeset, %{
                        return_records?: true
-                     )
+                     })
 
             assert deleted.id == middle.id
           end)
