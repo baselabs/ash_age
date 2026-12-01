@@ -5,7 +5,6 @@ defmodule AshAge.ManualRelationships.TraverseTest do
   alias Ash.Resource.ManualRelationship.Context
   alias AshAge.Errors.QueryFailed
   alias AshAge.ManualRelationships.Traverse
-  alias AshAge.Type.Vertex
 
   # ---- build_traverse/1 (pure Cypher builder) ----
 
@@ -19,6 +18,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
         src_label: "Node",
         dest_label: "Node",
         src_pkey: [:id],
+        dest_pkey: [:id],
         tenant_attr: nil,
         tenant: nil,
         per_hop_scope?: false,
@@ -34,7 +34,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert cypher =~ "UNWIND $ids AS sid"
     assert cypher =~ "MATCH (a:Node)-[:LINK*1..3]->(b:Node)"
     assert cypher =~ "WHERE a.`id` = sid.`id`"
-    assert cypher =~ "RETURN a.`id` AS s1, b"
+    assert cypher =~ "RETURN a.`id` AS s1, b.`id` AS d1"
     # No SQL DISTINCT — per-path rows are returned so row_count is pre-dedup (§5.4).
     refute cypher =~ "DISTINCT"
     # never-interpolate: the id VALUE lives only in params, referenced as $ids.
@@ -65,7 +65,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
       )
 
     assert cypher =~ "WHERE a.`org_id` = sid.`org_id` AND a.`node_id` = sid.`node_id`"
-    assert cypher =~ "RETURN a.`org_id` AS s1, a.`node_id` AS s2, b"
+    assert cypher =~ "RETURN a.`org_id` AS s1, a.`node_id` AS s2, b.`id` AS d1"
     assert params == %{"ids" => [%{"org_id" => "o", "node_id" => "n"}]}
   end
 
@@ -98,7 +98,7 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     assert cypher =~ "m1.`tenant_id` = $tenant"
     assert cypher =~ "b.`tenant_id` = $tenant"
     assert cypher =~ "WHERE a.`id` = sid.`id` AND"
-    assert cypher =~ "RETURN a.`id` AS s1, b"
+    assert cypher =~ "RETURN a.`id` AS s1, b.`id` AS d1"
     assert params == %{"ids" => [%{"id" => "a"}], "tenant" => "t-1"}
   end
 
@@ -157,67 +157,18 @@ defmodule AshAge.ManualRelationships.TraverseTest do
              {:error, :mixed_attribute}
   end
 
-  # ---- assemble_rows/4 (F3 keying + dedup + cardinality) ----
-
-  defp node_vertex_text(id_prop),
-    do: ~s({"id": 1, "label": "Node", "properties": {"id": "#{id_prop}", "name": "n"}}::vertex)
-
-  test "assemble_rows keys by %{pk => value} (F3), dedups by dest PK, :many => list" do
+  test "collects each source key once per destination after decoding typed keys" do
     rows = [
-      [~s("a"), node_vertex_text("x")],
-      # multi-path dup, same dest
-      [~s("a"), node_vertex_text("x")],
-      [~s("a"), node_vertex_text("y")],
-      [~s("b"), node_vertex_text("z")]
+      [~s("2024-01-01"), ~s("x"), "1"],
+      [~s("2024-01-01"), ~s("x"), "1"],
+      [~s("2024-01-01"), ~s("x"), "2"],
+      [~s("2024-01-02"), ~s("x"), "1"]
     ]
 
-    map =
-      Traverse.assemble_rows(
-        rows,
-        %{src_pkey: [:id], dest_pkey: [:id], dest: __MODULE__.Fake},
-        :many
-      )
-
-    assert map[%{id: "a"}] |> Enum.map(& &1.id) |> Enum.sort() == ["x", "y"]
-    assert map[%{id: "b"}] |> Enum.map(& &1.id) == ["z"]
-  end
-
-  test "assemble_rows :one reduces each source to a single record" do
-    rows = [[~s("a"), node_vertex_text("x")]]
-
-    map =
-      Traverse.assemble_rows(
-        rows,
-        %{src_pkey: [:id], dest_pkey: [:id], dest: __MODULE__.Fake},
-        :one
-      )
-
-    assert %Vertex{} != map[%{id: "a"}]
-    assert map[%{id: "a"}].id == "x"
-  end
-
-  test "assemble_rows coerces a date source PK so the F3 key matches the record's %Date{} key" do
-    # AGE returns a date PK as an ISO8601 string; the in-struct source record
-    # holds a %Date{} (normal reads run Cast.coerce_value). Ash associates manual
-    # results by term equality, so the F3 key MUST be the coerced %Date{}, not the
-    # raw string — otherwise the source is silently dropped (returns []/nil).
-    rows = [[~s("2024-01-01"), node_vertex_text("x")]]
-
-    map =
-      Traverse.assemble_rows(
-        rows,
-        %{src_pkey: [:day], src_types: %{day: :date}, dest_pkey: [:id], dest: __MODULE__.Fake},
-        :many
-      )
-
-    assert Map.keys(map) == [%{day: ~D[2024-01-01]}]
-    assert map[%{day: ~D[2024-01-01]}] |> Enum.map(& &1.id) == ["x"]
-    # NOT the raw-string key (the pre-fix bug).
-    refute Map.has_key?(map, %{day: "2024-01-01"})
-  end
-
-  defmodule Fake do
-    defstruct [:id, :name]
+    assert Traverse.candidate_keys(rows, [:day], %{day: :date}, [:id, :version], %{}) == %{
+             %{id: "x", version: 1} => MapSet.new([%{day: ~D[2024-01-01]}, %{day: ~D[2024-01-02]}]),
+             %{id: "x", version: 2} => MapSet.new([%{day: ~D[2024-01-01]}])
+           }
   end
 
   # ---- wrap_traverse_error/1 (RLS error routing: redact raw, pass built through) ----

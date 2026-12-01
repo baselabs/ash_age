@@ -68,6 +68,59 @@ defmodule AshAge.Integration.TraverseTest do
     end
   end
 
+  defmodule PolicyNode do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer,
+      authorizers: [Ash.Policy.Authorizer]
+
+    age do
+      graph(:itest_traverse_policy)
+      repo(AshAge.TestRepo)
+      label(:PolicyNode)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+      attribute(:name, :string, public?: true)
+      attribute(:active, :boolean, public?: true)
+      attribute(:owner_id, :uuid, public?: true)
+    end
+
+    relationships do
+      has_many :active_children, __MODULE__ do
+        read_action(:visible)
+        filter(expr(active == true))
+        sort(name: :asc)
+        manual({AshAge.ManualRelationships.Traverse, edge_label: :LINK, max_depth: 1})
+      end
+
+      has_one :first_active_child, __MODULE__ do
+        read_action(:visible)
+        filter(expr(active == true))
+        sort(name: :asc)
+        manual({AshAge.ManualRelationships.Traverse, edge_label: :LINK, max_depth: 1})
+      end
+    end
+
+    actions do
+      default_accept([:name, :active, :owner_id])
+      defaults([:read, :create])
+      read(:visible)
+    end
+
+    policies do
+      policy action([:read, :create]) do
+        authorize_if(always())
+      end
+
+      policy action(:visible) do
+        authorize_if(expr(owner_id == ^actor(:id)))
+      end
+    end
+  end
+
   # --- composite-PK non-tenant resource: proves sid.pk1 / sid.pk2 key-equality ---
 
   defmodule CDoc do
@@ -312,6 +365,55 @@ defmodule AshAge.Integration.TraverseTest do
     resource |> Ash.Changeset.for_create(:create, attrs, opts) |> Ash.create!()
   end
 
+  test "traversal applies the destination filter, actor policy, and sort for each source" do
+    graph = "itest_traverse_policy"
+
+    with_graph(
+      graph,
+      fn ->
+        actor = %{id: Ash.UUID.generate()}
+        other = Ash.UUID.generate()
+        source_a = create!(PolicyNode, %{name: "source A"})
+        source_b = create!(PolicyNode, %{name: "source B"})
+
+        children =
+          for {name, active, owner_id} <- [
+                {"z", true, actor.id},
+                {"m", true, actor.id},
+                {"a-inactive", false, actor.id},
+                {"b-other-owner", true, other}
+              ],
+              into: %{} do
+            {name, create!(PolicyNode, %{name: name, active: active, owner_id: owner_id})}
+          end
+
+        for name <- ["z", "m", "a-inactive", "b-other-owner"] do
+          link(graph, "PolicyNode", source_a.id, children[name].id)
+        end
+
+        link(graph, "PolicyNode", source_b.id, children["z"].id)
+
+        assert {:ok, [first, second]} =
+                 Ash.load([source_a, source_b], [:active_children, :first_active_child],
+                   actor: actor,
+                   authorize?: true
+                 )
+
+        assert Enum.map(first.active_children, & &1.name) == ["m", "z"]
+        assert first.first_active_child.name == "m"
+        assert Enum.map(second.active_children, & &1.name) == ["z"]
+        assert second.first_active_child.name == "z"
+
+        assert {:ok, unscoped} =
+                 Ash.load(source_a, :active_children, actor: actor, authorize?: false)
+
+        assert Enum.map(unscoped.active_children, & &1.name) == ["b-other-owner", "m", "z"]
+      end,
+      vlabels: ["PolicyNode"],
+      elabels: ["LINK"]
+    )
+  end
+
   # ===================================================================
   # Test 1 — multi-hop reach (max_depth bound)
   # ===================================================================
@@ -357,7 +459,7 @@ defmodule AshAge.Integration.TraverseTest do
         {:ok, [loaded]} = Ash.load([a], :descendants)
         names = loaded.descendants |> Enum.map(& &1.name) |> Enum.sort()
 
-        assert names == ["b", "c", "d"]
+        assert Enum.sort(names) == ["b", "c", "d"]
         assert Enum.count(loaded.descendants, &(&1.name == "d")) == 1
       end,
       vlabels: ["Node"],

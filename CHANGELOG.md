@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ignore stored vertex properties for attributes declared in `skip`.
 - Keep AGE query parameters and results out of Ecto SQL logs and query telemetry.
 - Enforce each edge endpoint's tenant scope on create and delete, and reject cross-graph edges.
+- Apply the destination read action, filters, authorization, and sort when loading traversals.
 
 ### Security
 

@@ -7,13 +7,11 @@ defmodule AshAge.ManualRelationships.Traverse do
                 edge_label: :PARENT_OF, direction: :outgoing, max_depth: 3, min_depth: 1}
       end
 
-  `load/3` emits `UNWIND $ids AS sid MATCH (a)<pattern>(b) WHERE a.<pk> = sid.<pk>
-  … RETURN a.<pk> AS s1[, …], b`, riding the P1-proven list-param UNWIND
-  + map-access mechanism, and returns an F3 source-PK-keyed map of materialized
-  destination records (deduped per source, cardinality-aware). No SQL `DISTINCT`
-  is used: per-path rows are returned raw so `row_count` is the genuine pre-dedup
-  fan-out signal (§5.4); dedup is done in Elixir by `dedup/2` (keyed by dest PK),
-  which yields `destination_count`. Direction from
+  The traversal collects source and destination primary keys. The prepared Ash
+  destination query resolves those keys with its filters, sort and authorization
+  before results are grouped by source and reduced to the relationship's
+  cardinality. Cypher returns one row per path so telemetry can report traversal
+  fan-out and the final destination count separately. Direction comes from
   `direction` (`:both` is undirected). Tenancy is FAIL-CLOSED: `:context` resolves
   a per-tenant graph; `:attribute` scopes EVERY node on the path via a fixed-length
   UNION expansion — one basic-MATCH branch per length in `min..max`, each binding
@@ -36,7 +34,6 @@ defmodule AshAge.ManualRelationships.Traverse do
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
   alias Ecto.Adapters.SQL
-  alias Ecto.Schema.Metadata
 
   @impl true
   def select(_opts), do: []
@@ -107,6 +104,7 @@ defmodule AshAge.ManualRelationships.Traverse do
          {:ok, tenant_attr, tenant} <- resolve_tenant(source, dest, context.tenant) do
       src_pkey = Ash.Resource.Info.primary_key(source)
       src_types = Info.attribute_types(source)
+      dest_pkey = Ash.Resource.Info.primary_key(dest)
       ids = Enum.uniq(Enum.map(records, &encode_id(&1, src_pkey, src_types)))
 
       spec = %{
@@ -117,6 +115,7 @@ defmodule AshAge.ManualRelationships.Traverse do
         src_label: Info.label(source),
         dest_label: Info.label(dest),
         src_pkey: src_pkey,
+        dest_pkey: dest_pkey,
         tenant_attr: tenant_attr,
         tenant: tenant,
         per_hop_scope?: not is_nil(tenant_attr),
@@ -124,28 +123,16 @@ defmodule AshAge.ManualRelationships.Traverse do
       }
 
       {cypher, params} = build_traverse(spec)
-      dest_pkey = Ash.Resource.Info.primary_key(dest)
-
       repo = Info.repo(source)
 
-      # safe_build: no reachable $ids value is non-JSON-encodable today (every
-      # PK routes through Cast.serialize_value/2), but a future PK type with no
-      # Jason.Encoder impl must fail closed as a redacted tuple here — never a
-      # raise carrying bytes across the manual-relationship boundary.
       with {:ok, {sql, pg_params}} <-
-             Parameterized.safe_build(graph, cypher, params, return_types(src_pkey)),
+             Parameterized.safe_build(graph, cypher, params, return_types(src_pkey, dest_pkey)),
            {:ok, %{rows: rows}} <- scoped_query(source, context.tenant, repo, sql, pg_params) do
-        {{:ok,
-          assemble_rows(
-            rows,
-            %{
-              src_pkey: src_pkey,
-              src_types: src_types,
-              dest_pkey: dest_pkey,
-              dest: dest
-            },
-            card
-          )}, length(rows)}
+        sources_by_destination =
+          candidate_keys(rows, src_pkey, src_types, dest_pkey, Info.attribute_types(dest))
+
+        result = load_destinations(sources_by_destination, dest_pkey, card, context)
+        {result, length(rows)}
       else
         {:error, error} ->
           {{:error, wrap_traverse_error(error)}, 0}
@@ -187,14 +174,34 @@ defmodule AshAge.ManualRelationships.Traverse do
 
   # --- graph + tenant resolution (fail-closed) ---
 
-  defp resolve_graph(source, _dest, tenant) do
-    if strategy(source) == :context do
+  defp resolve_graph(source, dest, tenant) do
+    with true <- Info.repo(source) == Info.repo(dest),
+         {:ok, graph} <- endpoint_graph(source, tenant),
+         {:ok, ^graph} <- endpoint_graph(dest, tenant) do
+      {:ok, graph}
+    else
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         QueryFailed.exception(
+           query: "AGE traversal",
+           reason: "traversal endpoints must share one AGE repo and graph"
+         )}
+    end
+  end
+
+  defp endpoint_graph(resource, tenant) do
+    if strategy(resource) == :context do
+      tenant = Ash.ToTenant.to_tenant(tenant, resource)
+
       case blank_tenant(tenant) do
         :blank -> {:error, tenant_required()}
-        :ok -> {:ok, Multitenancy.graph_name(source, tenant)}
+        :ok -> {:ok, Multitenancy.graph_name(resource, tenant)}
       end
     else
-      {:ok, Info.graph(source)}
+      {:ok, Info.graph(resource)}
     end
   end
 
@@ -269,14 +276,19 @@ defmodule AshAge.ManualRelationships.Traverse do
     src_label = Migration.validate_identifier!(spec.src_label)
     dest_label = Migration.validate_identifier!(spec.dest_label)
     src_match = src_match(spec.src_pkey)
-    src_return = src_return(spec.src_pkey)
+
+    projection =
+      Enum.join(
+        [key_projection(spec.src_pkey, "a", "s"), key_projection(spec.dest_pkey, "b", "d")],
+        ", "
+      )
 
     if spec.per_hop_scope? do
       # :attribute — AGE lacks ALL(nodes(p)) (probe P-S5b), so expand to a
       # fixed-length UNION: one basic-MATCH branch per length, every node scoped
       # to $tenant, UNWIND repeated per branch (P-S5b-UNION validated this shape).
       # UNION ALL (not UNION) preserves per-path fan-out across branches so
-      # `row_count` stays pre-dedup; Elixir `dedup/2` is the final dedup.
+      # `row_count` stays pre-dedup; key pairs are deduplicated after the query.
       attr = Migration.validate_identifier!(spec.tenant_attr)
 
       cypher =
@@ -289,7 +301,7 @@ defmodule AshAge.ManualRelationships.Traverse do
             len,
             attr,
             src_match,
-            src_return
+            projection
           )
         end)
 
@@ -303,7 +315,7 @@ defmodule AshAge.ManualRelationships.Traverse do
         "UNWIND $ids AS sid " <>
           "MATCH #{pattern} " <>
           "WHERE #{src_match} " <>
-          "RETURN #{src_return}, b"
+          "RETURN #{projection}"
 
       {cypher, %{"ids" => spec.ids}}
     end
@@ -321,7 +333,7 @@ defmodule AshAge.ManualRelationships.Traverse do
   # One fixed-length UNION branch: an explicit `len`-edge chain a→m1→…→b with
   # (len-1) unlabeled intermediates, every node AND-scoped to $tenant. UNWIND is
   # repeated per branch because AGE requires each UNION query part self-contained.
-  defp union_branch(direction, src, dest, label, len, attr, src_match, src_return) do
+  defp union_branch(direction, src, dest, label, len, attr, src_match, projection) do
     {chain, node_vars} = fixed_chain(direction, src, dest, label, len)
     # Node refs are backtick-quoted (Filter.prop_ref discipline): a tenant
     # discriminator named with a Cypher keyword must not emit a bare ref.
@@ -330,7 +342,7 @@ defmodule AshAge.ManualRelationships.Traverse do
     "UNWIND $ids AS sid " <>
       "MATCH #{chain} " <>
       "WHERE #{src_match} AND #{scope} " <>
-      "RETURN #{src_return}, b"
+      "RETURN #{projection}"
   end
 
   # Builds a fixed `len`-edge chain and the list of node variables to scope.
@@ -361,80 +373,89 @@ defmodule AshAge.ManualRelationships.Traverse do
     end)
   end
 
-  defp src_return(src_pkey) do
-    src_pkey
+  defp key_projection(pkey, node, prefix) do
+    pkey
     |> Enum.with_index(1)
-    |> Enum.map_join(", ", fn {f, i} ->
-      f = f |> to_string() |> Migration.validate_identifier!()
-      "a.`#{f}` AS s#{i}"
+    |> Enum.map_join(", ", fn {field, index} ->
+      field = Migration.validate_identifier!(field)
+      "#{node}.`#{field}` AS #{prefix}#{index}"
     end)
   end
 
-  defp return_types(src_pkey) do
-    Enum.map(1..length(src_pkey), fn i -> {String.to_atom("s#{i}"), :agtype} end) ++
-      [{:b, :agtype}]
+  defp return_types(src_pkey, dest_pkey) do
+    key_return_types(src_pkey, "s") ++ key_return_types(dest_pkey, "d")
   end
 
-  # --- result assembly (F3 map key + dedup + cardinality; unit-tested) ---
+  defp key_return_types(pkey, prefix) do
+    pkey
+    |> Enum.with_index(1)
+    |> Enum.map(fn {_field, index} -> {"#{prefix}#{index}", :agtype} end)
+  end
 
   @doc false
-  def assemble_rows(rows, %{src_pkey: src_pkey, dest_pkey: dest_pkey, dest: dest} = spec, card) do
-    {attr_map, attr_types} = dest_maps(dest)
-    # Source-PK attribute types coerce the decoded scalar back to the record's
-    # runtime shape (e.g. a date PK: ISO string -> %Date{}), so the F3 key ===
-    # Map.take(record, src_pkey). Absent (unit test) -> identity coercion.
-    src_types = Map.get(spec, :src_types, %{})
-    n = length(src_pkey)
+  def candidate_keys(rows, src_pkey, src_types, dest_pkey, dest_types) do
+    src_count = length(src_pkey)
 
-    grouped =
-      Enum.reduce(rows, %{}, fn row, acc ->
-        {src_cols, [b_col]} = Enum.split(row, n)
-
-        src_key =
-          Map.new(Enum.zip(src_pkey, src_cols), fn {atom, col} ->
-            {atom, Cast.coerce_value(Agtype.decode(col), Map.get(src_types, atom))}
-          end)
-
-        b_record = decode_record(b_col, dest, attr_map, attr_types)
-        Map.update(acc, src_key, [b_record], &[b_record | &1])
-      end)
-
-    grouped
-    |> Enum.map(fn {k, recs} -> {k, dedup(Enum.reverse(recs), dest_pkey)} end)
-    |> Enum.map(fn {k, recs} -> {k, cardinalize(recs, card)} end)
-    |> Map.new()
+    Enum.reduce(rows, %{}, fn row, acc ->
+      {src_cols, dest_cols} = Enum.split(row, src_count)
+      source = decode_key(src_cols, src_pkey, src_types)
+      destination = decode_key(dest_cols, dest_pkey, dest_types)
+      Map.update(acc, destination, MapSet.new([source]), &MapSet.put(&1, source))
+    end)
   end
 
-  defp dedup(records, dest_pkey) do
-    {out, _seen} =
-      Enum.reduce(records, {[], MapSet.new()}, fn r, {out, seen} ->
-        key = Map.take(r, dest_pkey)
-        if MapSet.member?(seen, key), do: {out, seen}, else: {[r | out], MapSet.put(seen, key)}
-      end)
+  defp decode_key(cols, pkey, types) do
+    Map.new(Enum.zip(pkey, cols), fn {field, col} ->
+      {field, Cast.coerce_value(Agtype.decode(col), Map.get(types, field))}
+    end)
+  end
 
-    Enum.reverse(out)
+  defp load_destinations(sources_by_destination, _pkey, _card, _context)
+       when map_size(sources_by_destination) == 0,
+       do: {:ok, %{}}
+
+  defp load_destinations(sources_by_destination, pkey, card, context) do
+    %{query: query, actor: actor, authorize?: authorize?, domain: domain, tenant: tenant} = context
+
+    scoped_query =
+      query
+      |> Ash.Query.unset([:limit, :offset, :page])
+      |> Ash.Query.ensure_selected(pkey)
+      |> Ash.Query.do_filter(candidate_filter(pkey, Map.keys(sources_by_destination)))
+
+    with {:ok, destinations} <-
+           Ash.unpaginated_read(scoped_query,
+             actor: actor,
+             authorize?: authorize?,
+             domain: domain,
+             tenant: tenant,
+             tracer: context.tracer
+           ) do
+      {:ok, group_destinations(destinations, sources_by_destination, pkey, query, card)}
+    end
+  end
+
+  defp candidate_filter([field], keys), do: [{field, [in: Enum.map(keys, &Map.fetch!(&1, field))]}]
+  defp candidate_filter(_pkey, keys), do: [or: Enum.map(keys, &Map.to_list/1)]
+
+  defp group_destinations(destinations, sources_by_destination, pkey, query, card) do
+    destinations
+    |> Enum.reduce(%{}, fn record, groups ->
+      sources = Map.get(sources_by_destination, Map.take(record, pkey), [])
+
+      Enum.reduce(sources, groups, fn source, groups ->
+        Map.update(groups, source, [record], &[record | &1])
+      end)
+    end)
+    |> Map.new(fn {source, records} ->
+      records = records |> Enum.reverse() |> Enum.drop(query.offset || 0)
+      records = if query.limit, do: Enum.take(records, query.limit), else: records
+      {source, cardinalize(records, card)}
+    end)
   end
 
   defp cardinalize(records, :one), do: List.first(records)
-  defp cardinalize(records, _many), do: records
-
-  defp decode_record(b_col, dest, attr_map, attr_types) do
-    attrs = Cast.vertex_to_resource_attrs(Agtype.decode(b_col), attr_map, attr_types)
-    struct(dest, attrs) |> Map.put(:__meta__, %Metadata{state: :loaded, schema: dest})
-  end
-
-  # dest may be a real Ash resource (use Info) or a plain struct in unit tests.
-  # `Ash.Resource.Info.resource?/1` is the canonical discriminator (info.ex:330).
-  defp dest_maps(dest) do
-    if Ash.Resource.Info.resource?(dest) do
-      {Info.attribute_map(dest), Info.attribute_types(dest)}
-    else
-      keys =
-        dest |> struct() |> Map.from_struct() |> Map.keys() |> Enum.reject(&(&1 == :__meta__))
-
-      {Map.new(keys, &{&1, to_string(&1)}), Map.new(keys, &{&1, :string})}
-    end
-  end
+  defp cardinalize(records, :many), do: records
 
   # --- helpers ---
 
