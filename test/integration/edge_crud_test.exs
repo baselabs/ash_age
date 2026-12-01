@@ -289,6 +289,26 @@ defmodule AshAge.Integration.EdgeCrudTest do
     )
   end
 
+  test "an omitted edge destination leaves the action and existing edge intact" do
+    with_graph(
+      :itest_s4_edge,
+      fn ->
+        friend = Ash.create!(Person, %{name: "friend"})
+
+        person =
+          Ash.create!(Person, %{name: "person", friend_id: friend.id}, action: :create_with_friend)
+
+        assert %{id: id} = Ash.update!(person, %{}, action: :remove_friend)
+        assert id == person.id
+
+        assert {:ok, %{num_rows: 1}} =
+                 cypher_query(:itest_s4_edge, "MATCH (:Person)-[r:FRIEND]->(:Person) RETURN r")
+      end,
+      vlabels: ["Person"],
+      elabels: ["FRIEND"]
+    )
+  end
+
   defmodule BinDoc do
     use Ash.Resource,
       domain: AshAge.TestDomain,

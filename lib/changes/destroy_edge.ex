@@ -116,7 +116,7 @@ defmodule AshAge.Changes.DestroyEdge do
   # No targets (an optional edge whose argument was not supplied): skip graph
   # resolution AND tenant parsing entirely, so a destination-resource parse fn
   # never runs for an edge that isn't happening.
-  defp destroy_with_targets(_changeset, _record, _resource, _edge, []), do: :ok
+  defp destroy_with_targets(_changeset, record, _resource, _edge, []), do: {:ok, record}
 
   defp destroy_with_targets(changeset, record, resource, edge, dest_ids) do
     EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant ->

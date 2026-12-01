@@ -17,6 +17,11 @@ defmodule AshAge.Changes.DestroyEdgeTest do
       graph(:de_test)
       repo(AshAge.TestRepo)
       label(:Src)
+
+      edge :rel do
+        label(:RELATES)
+        destination(Src)
+      end
     end
 
     attributes do
@@ -25,6 +30,17 @@ defmodule AshAge.Changes.DestroyEdgeTest do
   end
 
   @edge %Edge{name: :rel, label: :RELATES, direction: :outgoing, destination: Src, properties: []}
+
+  test "returns the action record when there are no destinations" do
+    record = %Src{id: Ash.UUID.generate()}
+
+    for arguments <- [%{}, %{destination_ids: []}] do
+      changeset = %{Ash.Changeset.new(record) | arguments: arguments}
+
+      assert DestroyEdge.run(changeset, record, edge: :rel, to: :destination_ids) ==
+               {:ok, record}
+    end
+  end
 
   test "builds a parameterized MATCH ... DELETE r RETURN r" do
     {cypher, params} = DestroyEdge.build_destroy(Src, @edge, %{"id" => "s"}, "d", nil)
