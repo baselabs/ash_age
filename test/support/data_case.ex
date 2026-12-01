@@ -11,6 +11,8 @@ defmodule AshAge.DataCase do
   """
   use ExUnit.CaseTemplate
 
+  import ExUnit.Assertions, only: [assert_receive: 2]
+
   alias AshAge.Cypher.Parameterized
   alias AshAge.Migration
   alias Ecto.Adapters.SQL
@@ -19,6 +21,43 @@ defmodule AshAge.DataCase do
     quote do
       alias AshAge.TestRepo
       import AshAge.DataCase
+    end
+  end
+
+  @doc "Captures SQL statement text from the current test and its child processes."
+  def capture_sql(fun) when is_function(fun, 0) do
+    Code.ensure_loaded!(SQL)
+    parent = self()
+    tracer = spawn(fn -> collect_sql(parent, [], nil) end)
+    session = :trace.session_create(:ash_age_test_sql, tracer, [])
+
+    try do
+      # The arity flag omits call arguments. The match spec adds only SQL text.
+      match_spec = [{[:_, :"$1", :_, :_], [], [{:message, :"$1"}]}]
+      1 = :trace.function(session, {SQL, :query, 4}, match_spec, [:global])
+      1 = :trace.process(session, self(), true, [:call, :arity, :set_on_spawn])
+
+      fun.()
+
+      send(tracer, {:flush, session})
+      assert_receive {^tracer, statements}, 1_000
+      statements
+    after
+      :trace.session_destroy(session)
+      Process.exit(tracer, :kill)
+    end
+  end
+
+  defp collect_sql(parent, statements, delivered) do
+    receive do
+      {:trace, _pid, :call, {SQL, :query, 4}, sql} ->
+        collect_sql(parent, [IO.iodata_to_binary(sql) | statements], delivered)
+
+      {:flush, session} ->
+        collect_sql(parent, statements, :trace.delivered(session, :all))
+
+      {:trace_delivered, :all, ^delivered} ->
+        send(parent, {self(), Enum.reverse(statements)})
     end
   end
 

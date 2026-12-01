@@ -4,8 +4,8 @@ defmodule AshAge.Integration.NoMergeTest do
   performance bugs and is banned from EVERY emitted statement. The unit-tier
   never_interpolate_test covers the pure builders; this captures the actual SQL
   Ecto/Postgrex executes for the full CRUD/bulk surface (including statements
-  built inline inside callbacks, like do_create's CREATE) via the repo's query
-  telemetry, and asserts none of it contains MERGE.
+  built inline inside callbacks, like do_create's CREATE) at the SQL boundary
+  and asserts none of it contains MERGE.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -76,7 +76,7 @@ defmodule AshAge.Integration.NoMergeTest do
       end)
 
     cypher_statements = Enum.filter(queries, &String.contains?(&1, "ag_catalog.cypher"))
-    refute cypher_statements == [], "no cypher statements captured — tripwire is vacuous"
+    assert length(cypher_statements) >= 7
 
     # Case-insensitive, scoped to the Cypher BODY between the dollar-quote
     # fences (the graph name is caller data — a graph literally named
@@ -93,36 +93,6 @@ defmodule AshAge.Integration.NoMergeTest do
     case Regex.run(~r/\$\$(.*?)\$\$/s, sql) do
       [_, body] -> body
       _ -> ""
-    end
-  end
-
-  defp capture_sql(fun) do
-    parent = self()
-    handler_id = "no-merge-#{System.unique_integer([:positive])}"
-
-    :telemetry.attach_many(
-      handler_id,
-      [[:ash_age, :test_repo, :query]],
-      fn _event, _measurements, %{query: query}, _ ->
-        send(parent, {:sql, query})
-      end,
-      nil
-    )
-
-    try do
-      fun.()
-    after
-      :telemetry.detach(handler_id)
-    end
-
-    receive_all([])
-  end
-
-  defp receive_all(acc) do
-    receive do
-      {:sql, query} -> receive_all([query | acc])
-    after
-      0 -> Enum.reverse(acc)
     end
   end
 end
