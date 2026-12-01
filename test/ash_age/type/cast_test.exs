@@ -14,6 +14,22 @@ defmodule AshAge.Type.CastTest do
     use Ash.Type.Enum, values: [:open, :closed]
   end
 
+  defmodule StrictString do
+    use Ash.Type
+
+    @impl true
+    def storage_type(_constraints), do: :string
+
+    @impl true
+    def cast_input(value, _constraints), do: {:ok, value}
+
+    @impl true
+    def cast_stored("valid", _constraints), do: {:ok, "valid"}
+
+    @impl true
+    def dump_to_native("valid", _constraints), do: {:ok, "valid"}
+  end
+
   test "dumps and loads enum and UUID values, retaining their stored strings" do
     uuid = "11111111-1111-4111-8111-111111111111"
 
@@ -44,6 +60,37 @@ defmodule AshAge.Type.CastTest do
 
     refute Exception.message(dump_error) =~ "invalid integer"
     refute Exception.message(load_error) =~ "unrecognized phase"
+  end
+
+  test "conversion errors remove callback arguments from the stacktrace" do
+    assert_redacted_failure(
+      &StrictString.dump_to_native/2,
+      &Cast.serialize_value/2,
+      InvalidAttribute
+    )
+
+    assert_redacted_failure(&StrictString.cast_stored/2, &Cast.coerce_value/2, InvalidStoredData)
+  end
+
+  defp assert_redacted_failure(callback, convert, error_type) do
+    value = "invalid property"
+
+    assert {%FunctionClauseError{}, [{StrictString, _, [^value, []], _} | _]} =
+             capture_failure(fn -> callback.(value, []) end)
+
+    assert {%{__struct__: ^error_type} = error, trace} =
+             capture_failure(fn -> convert.(value, {StrictString, []}) end)
+
+    assert Enum.all?(trace, fn {_module, _function, arity, _location} -> is_integer(arity) end)
+    refute Exception.message(error) =~ value
+  end
+
+  defp capture_failure(fun) do
+    fun.()
+    flunk("expected the property conversion to fail")
+  rescue
+    error in [FunctionClauseError, InvalidAttribute, InvalidStoredData] ->
+      {error, __STACKTRACE__}
   end
 
   describe "vertex_to_resource_attrs/3" do

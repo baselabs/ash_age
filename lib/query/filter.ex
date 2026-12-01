@@ -202,8 +202,8 @@ defmodule AshAge.Query.Filter do
   # Value casting for AGE compatibility, typed by the ref's attribute (type AND
   # constraints — the same inputs rangeable/2 and the verifiers resolve with).
   # Binary-storage values are tagged (so equality matches the stored wire form —
-  # deterministic-encryption search); dates become ISO8601; refs without a type
-  # (bare maps in unit tests, non-attribute refs) pass values through unchanged.
+  # deterministic-encryption search). Calendar structs become ISO8601 even
+  # when a ref carries no type.
   defp cast_value(value, attr) do
     Cast.serialize_value(value, {attr_type(attr), attr_constraints(attr)})
   end
@@ -231,7 +231,7 @@ defmodule AshAge.Query.Filter do
   end
 
   # AGE marks its prefix and suffix functions STABLE. PostgreSQL requires
-  # IMMUTABLE index predicates. The stored values here are JSON strings.
+  # IMMUTABLE index predicates. AGE's text cast exposes the stored string directly.
   defp comparison(left, "STARTS WITH", right, {:index, _properties}) do
     "pg_catalog.starts_with(#{index_string(left)}, #{index_string(right)})"
   end
@@ -248,7 +248,7 @@ defmodule AshAge.Query.Filter do
 
   defp comparison(left, op, right, _source), do: "#{left} #{op} #{right}"
 
-  defp index_string(operand), do: "((#{operand})::text::jsonb #>> '{}')"
+  defp index_string(operand), do: "(#{operand})::text"
 
   # Property ref on the matched `n` node: identifier-validate + backtick-quote.
   # Mandatory — a bare `n.count` (Cypher keyword colliding with the `count()`

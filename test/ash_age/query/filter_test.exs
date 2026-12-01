@@ -171,6 +171,21 @@ defmodule AshAge.Query.FilterTest do
       {:ok, query, _} = Filter.translate(%Eq{left: ref(:dob), right: ~D[2000-01-01]}, q())
       assert query.params == %{"param1" => "2000-01-01"}
     end
+
+    test "a timestamp filter binds the same microsecond value as a stored property" do
+      assert {:ok, constraints} = Ash.Type.init(:utc_datetime_usec, [])
+      dt = ~U[2026-06-30 12:00:00.000000Z]
+      spec = {:utc_datetime_usec, constraints}
+
+      ref = %Ref{
+        attribute: %{name: :recorded_at, type: :utc_datetime_usec, constraints: constraints}
+      }
+
+      assert {:ok, query, _} = Filter.translate(%Eq{left: ref, right: dt}, q())
+      wire = Cast.serialize_value(dt, spec)
+      assert wire == "2026-06-30T12:00:00.000000Z"
+      assert query.params == %{"param1" => wire}
+    end
   end
 
   describe "unsupported filters" do

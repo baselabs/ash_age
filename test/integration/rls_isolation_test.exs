@@ -3,7 +3,7 @@
 
 defmodule AshAge.Integration.RlsIsolationTest do
   @moduledoc """
-  Live RLS enforcement tests. RLS applies only to non-superuser roles, so each test SET
+  Live RLS tripwires. RLS applies only to non-superuser roles, so each test SET
   LOCAL ROLEs to a throwaway role inside the tenant-GUC transaction (the test
   connection is the superuser owner). Proves: cross-tenant READ denied,
   update/delete TARGETING denied, INSERT bypass characterized (AGE fact — the
@@ -30,6 +30,22 @@ defmodule AshAge.Integration.RlsIsolationTest do
       assert scoped_count(@t2) == 1
       # superuser owner (no role switch) bypasses RLS → sees all 4 seeded rows
       assert count_docs() == 4
+    end)
+  end
+
+  test "literal quote characters are part of the tenant discriminator" do
+    with_rls_doc(fn ->
+      tenant = ~s|"team"|
+
+      assert {:ok, _} =
+               cypher_query(
+                 @graph,
+                 "CREATE (n:Doc {tenant_id: $tenant}) RETURN n",
+                 %{"tenant" => tenant}
+               )
+
+      assert scoped_count(tenant) == 1
+      assert scoped_count("team") == 0
     end)
   end
 
@@ -73,11 +89,6 @@ defmodule AshAge.Integration.RlsIsolationTest do
     end)
   end
 
-  # Proves the public wrapper actually gates a raw read under RLS on the SAME
-  # pinned connection as the SET LOCAL ROLE. The wrapper opens its OWN
-  # repo.transaction; running it inside an outer TestRepo.transaction that first
-  # SET LOCAL ROLEs makes the inner txn a savepoint on that pinned connection, so
-  # the non-superuser role carries into the wrapper's nested transaction.
   test "AshAge.with_tenant_rls/4 (public) RLS-scopes a raw read on the role-pinned connection" do
     with_rls_doc(fn ->
       {:ok, {n1, n2, blank}} =

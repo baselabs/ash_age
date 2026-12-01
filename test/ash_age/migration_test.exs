@@ -229,7 +229,7 @@ defmodule AshAge.MigrationTest do
       # both USING and WITH CHECK carry the guard
       assert length(Regex.scan(~r/current_setting\('ash_age\.tenant_id', true\) <> ''/, sql)) >= 2
       # text comparison (no ::uuid cast on the discriminator)
-      assert sql =~ ~r/::text::jsonb #>> '\{\}'\) = current_setting\('ash_age\.tenant_id', true\)/
+      assert sql =~ ~r/::text = current_setting\('ash_age\.tenant_id', true\)/
       refute sql =~ ~r/::uuid/
     end
 

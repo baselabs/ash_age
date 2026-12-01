@@ -53,7 +53,12 @@ defmodule AshAge.Cypher.Expr do
   alias AshAge.Errors.UnsupportedExpression
   alias AshAge.Type.Cast
 
-  @type acc :: %{taken: MapSet.t(String.t()), count: non_neg_integer()}
+  @type acc :: %{
+          required(:taken) => MapSet.t(String.t()),
+          required(:count) => non_neg_integer(),
+          optional(:resource) => module() | nil,
+          optional(:type) => {Ash.Type.t(), keyword()} | nil
+        }
   @type result :: {:ok, String.t(), map()} | {:error, term()}
 
   @doc """
