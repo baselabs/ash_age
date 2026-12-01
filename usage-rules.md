@@ -67,18 +67,27 @@ with a query, the TENANT must be set on the QUERY
 (`Ash.Query.set_tenant/2`), not just passed as an option — Ash's atomic bulk
 dispatch reads it from the query.
 
-**Upsert** (single-record `Ash.create/2` with `upsert?: true`) runs a
-two-statement existence-MATCH-then-SET/CREATE path (AGE `MERGE` is banned).
-It is explicitly NON-atomic across concurrent upserts of the same identity —
-two racing upserts can both take the CREATE branch. Use `all_tenants?: true`
-on an `:attribute`-multitenant upsert to match identity across tenants.
-For writes that must be exactly-once under concurrency, pair with
-[ash_onetime](https://hex.pm/packages/ash_onetime) — see the
-[idempotent upserts guide](documentation/idempotent-upserts.md) (executably
-verified in ash_age's CI).
-A BULK upsert (`Ash.bulk_create/4` with `upsert?: true`) FAILS CLOSED with a
-value-free `CreateFailed` — AGE has no unique constraint to upsert a batch
-against; upsert per record.
+**Upsert.** Both `Ash.create/2` and `Ash.bulk_create/4` accept `upsert?: true`.
+The upsert matches the primary key or the declared identity, including its
+`where` predicate. A conflict uses the action's update fields, update defaults,
+and condition. A skipped conflict can return the stored record with
+`return_skipped_upsert?: true`. A global identity can detect a conflict in
+another tenant while Ash's tenant filter still controls updates and returned
+records.
+
+PostgreSQL holds the vertex label's write lock for the transaction so concurrent
+upserts see the previous committed write before matching. Bulk updates use the
+same lock for the duplicate-key check and the update. These operations require
+`READ COMMITTED` visibility (the PostgreSQL default) and a role allowed to lock
+the label in `SHARE ROW EXCLUSIVE` mode. Under active row-level security, upsert
+requires an identity scoped by the tenant attribute so the conflict lookup can
+see every candidate.
+
+The lock arbitrates upserts. Separate creates and direct Cypher writes still
+need a PostgreSQL unique index if they must enforce identity uniqueness.
+Use [ash_onetime](https://hex.pm/packages/ash_onetime) to admit a request once
+and replay its stored response. See the
+[idempotent upserts guide](documentation/idempotent-upserts.md).
 
 **String predicates and nil.** `contains(ref, nil)` follows SQL/Cypher null
 semantics on the database side (the row does not match — `not contains(ref,
@@ -685,7 +694,7 @@ Attach a handler the usual way:
 ## Supported Capabilities
 
 - CRUD: `:read`, `:create`, `:update`, `:destroy`, `:destroy_query` (single-statement bulk destroy by query)
-- Upsert: two-statement MATCH-then-CREATE/SET (non-atomic under concurrency; `all_tenants?: true` for cross-tenant identity)
+- Upsert: single or bulk MATCH-then-CREATE/SET under a PostgreSQL label lock
 - Atomic updates: `Ash.Expr` → Cypher via `update_query/4` (single-record + query/bulk) and `update_many/3` (distinct-changes batches); unsupported nodes fail closed
 - Multitenancy: `:attribute` (single graph, tenant-filtered) and `:context` (graph-per-tenant); `changeset.filter` scoping honored on update/destroy; DB-enforced RLS read-backstop via `rls_guc`
 - Primary keys: single-attribute (`:id` or any attribute name) and composite

@@ -30,38 +30,42 @@ defmodule AshAge.Query.Filter do
 
   @doc "Translate an Ash filter expression into a Cypher WHERE fragment + parameters"
   @spec translate(term(), Query.t()) :: {:ok, Query.t(), String.t()} | {:error, term()}
-  def translate(%Ash.Filter{expression: nil}, query) do
-    {:ok, query, ""}
+  def translate(filter, query), do: translate(filter, query, :vertex)
+
+  @doc false
+  def translate(%Ash.Filter{expression: nil}, query, _source), do: {:ok, query, ""}
+
+  def translate(%Ash.Filter{expression: expression}, query, source) do
+    do_translate(expression, query, source)
   end
 
-  def translate(%Ash.Filter{expression: expression}, query) do
-    do_translate(expression, query)
-  end
-
-  def translate(filter, query) do
-    do_translate(filter, query)
+  def translate(filter, query, source) do
+    do_translate(filter, query, source)
   end
 
   # Boolean expressions
-  defp do_translate(%Ash.Query.BooleanExpression{op: :and, left: l, right: r}, query) do
-    with {:ok, query, left_clause} <- do_translate(l, query),
-         {:ok, query, right_clause} <- do_translate(r, query) do
+  defp do_translate(%Ash.Query.BooleanExpression{op: :and, left: l, right: r}, query, source) do
+    with {:ok, query, left_clause} <- do_translate(l, query, source),
+         {:ok, query, right_clause} <- do_translate(r, query, source) do
       {:ok, query, "(#{left_clause} AND #{right_clause})"}
     end
   end
 
-  defp do_translate(%Ash.Query.BooleanExpression{op: :or, left: l, right: r}, query) do
-    with {:ok, query, left_clause} <- do_translate(l, query),
-         {:ok, query, right_clause} <- do_translate(r, query) do
+  defp do_translate(%Ash.Query.BooleanExpression{op: :or, left: l, right: r}, query, source) do
+    with {:ok, query, left_clause} <- do_translate(l, query, source),
+         {:ok, query, right_clause} <- do_translate(r, query, source) do
       {:ok, query, "(#{left_clause} OR #{right_clause})"}
     end
   end
 
-  defp do_translate(%Ash.Query.Not{expression: expr}, query) do
-    with {:ok, query, clause} <- do_translate(expr, query) do
+  defp do_translate(%Ash.Query.Not{expression: expr}, query, source) do
+    with {:ok, query, clause} <- do_translate(expr, query, source) do
       {:ok, query, "NOT (#{clause})"}
     end
   end
+
+  defp do_translate(true, query, _source), do: {:ok, query, "true"}
+  defp do_translate(false, query, _source), do: {:ok, query, "false"}
 
   @comparisons %{
     Ash.Query.Operator.Eq => "=",
@@ -72,12 +76,12 @@ defmodule AshAge.Query.Filter do
     Ash.Query.Operator.LessThanOrEqual => "<="
   }
 
-  defp do_translate(%mod{left: %Ash.Query.Ref{attribute: attr}, right: value}, query)
+  defp do_translate(%mod{left: %Ash.Query.Ref{attribute: attr}, right: value}, query, source)
        when is_map_key(@comparisons, mod) do
     with :ok <- rangeable(attr, mod),
          :ok <- require_literal(value, mod, attr) do
       {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} #{@comparisons[mod]} #{param_ref}"}
+      {:ok, query, "#{prop_ref(attr, source)} #{@comparisons[mod]} #{param_ref}"}
     end
   end
 
@@ -85,39 +89,42 @@ defmodule AshAge.Query.Filter do
   #
   # Ash's `In` operator stores `right` as a MapSet (In.new/2); normalize to a
   # list and reuse the list emission below. AGE binds `n.attr IN $param` with a
-  # JSON list (probe P-S5c); an empty MapSet → empty list → matches nothing (no
-  # guard needed).
+  # JSON list. An empty set matches nothing.
   defp do_translate(
          %Ash.Query.Operator.In{left: %Ash.Query.Ref{} = ref, right: %MapSet{} = values},
-         query
+         query,
+         source
        ) do
-    do_translate(%Ash.Query.Operator.In{left: ref, right: MapSet.to_list(values)}, query)
+    do_translate(%Ash.Query.Operator.In{left: ref, right: MapSet.to_list(values)}, query, source)
   end
 
   defp do_translate(
          %Ash.Query.Operator.In{left: %Ash.Query.Ref{attribute: attr}, right: values},
-         query
+         query,
+         source
        )
        when is_list(values) do
     with :ok <- require_literal(values, Ash.Query.Operator.In, attr) do
       {query, param_ref} = Query.add_param(query, Enum.map(values, &cast_value(&1, attr)))
-      {:ok, query, "#{prop_ref(attr)} IN #{param_ref}"}
+      {:ok, query, "#{prop_ref(attr, source)} IN #{param_ref}"}
     end
   end
 
   # IS NULL / IS NOT NULL
   defp do_translate(
          %Ash.Query.Operator.IsNil{left: %Ash.Query.Ref{attribute: attr}, right: true},
-         query
+         query,
+         source
        ) do
-    {:ok, query, "#{prop_ref(attr)} IS NULL"}
+    {:ok, query, "#{prop_ref(attr, source)} IS NULL"}
   end
 
   defp do_translate(
          %Ash.Query.Operator.IsNil{left: %Ash.Query.Ref{attribute: attr}, right: false},
-         query
+         query,
+         source
        ) do
-    {:ok, query, "#{prop_ref(attr)} IS NOT NULL"}
+    {:ok, query, "#{prop_ref(attr, source)} IS NOT NULL"}
   end
 
   # String-function predicates. openCypher's CONTAINS / STARTS WITH / ENDS WITH
@@ -132,7 +139,8 @@ defmodule AshAge.Query.Filter do
 
   defp do_translate(
          %mod{arguments: [%Ash.Query.Ref{attribute: attr}, value]},
-         query
+         query,
+         source
        )
        when mod in [
               Ash.Query.Function.Contains,
@@ -142,14 +150,14 @@ defmodule AshAge.Query.Filter do
     with :ok <- require_literal(value, @string_predicates[mod], attr),
          :ok <- string_predicate_case_sensitive(mod, attr, value) do
       {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} #{@string_predicates[mod]} #{param_ref}"}
+      {:ok, query, "#{prop_ref(attr, source)} #{@string_predicates[mod]} #{param_ref}"}
     end
   end
 
   # Catch-all: unsupported filter. Surface only the operator/function module and
   # the referenced field name (both structural) — never the filtered value, which
   # may be PII/secret.
-  defp do_translate(expr, _query) do
+  defp do_translate(expr, _query, _source) do
     {operator, field} = unsupported_shape(expr)
     {:error, UnsupportedFilter.exception(operator: operator, field: field)}
   end
@@ -190,8 +198,13 @@ defmodule AshAge.Query.Filter do
   # `validate_identifier!/1` raises on a malformed name, which is correct here:
   # the name came from a compiled resource attribute, so a failure is a
   # programmer error, not a user input to redact.
-  defp prop_ref(attr) do
+  defp prop_ref(attr, :vertex) do
     "n.`#{AshAge.Migration.validate_identifier!(attr.name)}`"
+  end
+
+  defp prop_ref(attr, props) when is_map(props) do
+    key = AshAge.Migration.validate_identifier!(attr.name)
+    if Map.has_key?(props, key), do: "$#{key}", else: "null"
   end
 
   defp attr_type(%{type: type}), do: type

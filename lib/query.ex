@@ -161,19 +161,7 @@ defmodule AshAge.Query do
 
     base = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts)
 
-    body =
-      if query.limit == nil and query.offset == nil do
-        ["SET #{set_clauses_str}", "RETURN n"]
-      else
-        # `WITH n` passes the WHERE-matched set into the ORDER BY/SKIP/LIMIT.
-        # ORDER BY is honored when present so a sorted+limited bulk_update updates
-        # the deterministically sorted slice.
-        ["WITH n"] ++
-          build_order_by(query.sort) ++
-          build_skip(query.offset) ++
-          build_limit(query.limit) ++
-          ["SET #{set_clauses_str}", "RETURN n"]
-      end
+    body = update_slice(query) ++ ["SET #{set_clauses_str}", "RETURN n"]
 
     {Enum.join(base ++ body, " "), query.params}
   end
@@ -201,20 +189,22 @@ defmodule AshAge.Query do
 
     base = ["MATCH (n:#{label})"] ++ build_where_clause(where_parts)
 
-    # Apply the SAME slice update_cypher uses (ORDER BY/SKIP/LIMIT) so the precheck
-    # examines exactly the rows the SET would update — not the full WHERE set
-    # (which would over-reject a limited update for duplicates outside the slice).
-    slice =
-      if query.limit == nil and query.offset == nil do
-        []
-      else
-        ["WITH n"] ++
-          build_order_by(query.sort) ++ build_skip(query.offset) ++ build_limit(query.limit)
-      end
-
     # Group the (sliced) set by every PK field; if any key matches >1 vertex → dup.
     check = ["WITH #{pk_group}, count(n) AS cnt WHERE cnt > 1 RETURN 1 LIMIT 1"]
-    {Enum.join(base ++ slice ++ check, " "), query.params}
+    {Enum.join(base ++ update_slice(query) ++ check, " "), query.params}
+  end
+
+  defp update_slice(%{limit: nil, offset: nil}), do: []
+
+  defp update_slice(query) do
+    # The physical vertex ID breaks ties so the check and SET select the same rows.
+    order =
+      case build_order_by(query.sort) do
+        [] -> "ORDER BY id(n)"
+        [order] -> order <> ", id(n)"
+      end
+
+    ["WITH n", order] ++ build_skip(query.offset) ++ build_limit(query.limit)
   end
 
   @doc """

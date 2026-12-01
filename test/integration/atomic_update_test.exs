@@ -7,6 +7,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
 
   require Ash.Query
 
+  alias Ash.Error.Changes.StaleRecord
   alias Ash.Query.Operator.Basic.{Minus, Plus, Times}
   alias Ash.Query.Ref
   alias Ash.Resource.Info, as: ResourceInfo
@@ -84,7 +85,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
       assert {:error, %Ash.Error.Invalid{errors: errors}} =
                Ash.update(Ash.Changeset.filter(changeset, count: 20))
 
-      assert Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+      assert Enum.any?(errors, &match?(%StaleRecord{}, &1))
     end)
   end
 
@@ -127,7 +128,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
   end
 
   describe "atomic updates (per-record update/2 path)" do
-    test "atomic increment applies (Tripwire #5 — not silently dropped)" do
+    test "an atomic increment writes the derived value" do
       with_graph(:itest_atomic_update, fn ->
         c = Ash.create!(Counter, %{count: 10, name: "a"})
 
@@ -175,10 +176,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
       end)
     end
 
-    test "atomics win over a same-attr plain change (Tripwire #7 — D10, last-wins)" do
-      # change_attribute(:count, 99) + atomic_update(:count, count+1): both reach
-      # update/2 (probe: atomics=[count+1], attributes=%{count:99}); Cypher SET
-      # emits plain AFTER... no — atomics AFTER plain, last-wins → count = old+1.
+    test "an atomic assignment takes precedence over a plain assignment to the same field" do
       with_graph(:itest_atomic_update, fn ->
         c = Ash.create!(Counter, %{count: 10, name: "a"})
 
@@ -194,7 +192,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     end
   end
 
-  describe "keyword-named attribute (Tripwire #3 — backtick-quoting)" do
+  describe "keyword-named attribute" do
     test "atomic increment on an attr named :count (Cypher keyword)" do
       with_graph(:itest_atomic_kwattr, fn ->
         k = Ash.create!(KeywordAttr, %{count: 7})
@@ -209,7 +207,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     end
   end
 
-  describe "upsert rejects atomics (Tripwire #8 — D-rev8)" do
+  describe "upsert with atomic expressions" do
     defmodule UpsertCounter do
       use Ash.Resource,
         domain: AshAge.TestDomain,
@@ -288,10 +286,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
   end
 
   describe "bulk update (update_query/4 path)" do
-    test "atomic increment over a filtered set applies to every match (Tripwire #9 — bulk path)" do
-      # Exercises update_query/4 (the callback the WIP's per-record tests never
-      # reached). 5 rows, 3 match `name == "go"`; all 3 increment; the 2 others
-      # are untouched.
+    test "an atomic bulk increment updates each matching record" do
       with_graph(:itest_atomic_update, fn ->
         for _ <- 1..3, do: {:ok, _} = Ash.create(Counter, %{count: 10, name: "go"})
         for _ <- 1..2, do: {:ok, _} = Ash.create(Counter, %{count: 10, name: "stay"})
@@ -339,7 +334,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
       end)
     end
 
-    test "bulk update under tenant A increments only A's rows; B untouched (F5-equivalent)" do
+    test "a bulk update increments only matching rows in the requested tenant" do
       with_graph(:itest_atomic_bulk_tenant, fn ->
         for _ <- 1..3,
             do: {:ok, _} = Ash.create(TenantCounter, %{count: 1, name: "go"}, tenant: "org-a")
@@ -399,24 +394,34 @@ defmodule AshAge.Integration.AtomicUpdateTest do
         {:ok, c} = Ash.create(Counter, %{count: 5, name: "dup"})
 
         # Inject a same-graph duplicate sharing c's id (AGE allows it; Ash never would).
-        AshAge.DataCase.cypher_query(
-          :itest_atomic_update,
-          "CREATE (:Counter {id: $id, count: 5, name: 'dup'})",
-          %{"id" => c.id}
-        )
+        assert {:ok, _} =
+                 cypher_query(
+                   :itest_atomic_update,
+                   "CREATE (n:Counter) SET n.`id` = $id, n.`count` = $count, n.`name` = $name",
+                   %{"id" => c.id, "count" => 5, "name" => "dup"}
+                 )
 
         query = Counter |> Ash.Query.for_read(:read) |> Ash.Query.filter(name == "dup")
 
-        # Default bulk_update (return_records?: false) — the guard must still fire.
-        result =
-          Ash.bulk_update(query, :update, %{},
-            strategy: [:atomic],
-            atomic_update: %{count: plus(1)},
-            return_errors?: true
-          )
+        statements =
+          capture_sql(fn ->
+            result =
+              Ash.bulk_update(query, :update, %{},
+                strategy: [:atomic],
+                atomic_update: %{count: plus(1)},
+                return_errors?: true
+              )
 
-        assert result.status == :error
-        assert result.error_count >= 1
+            assert result.status == :error
+            assert result.error_count >= 1
+          end)
+
+        assert [lock, check] =
+                 Enum.filter(statements, &String.contains?(&1, ["LOCK TABLE", "ag_catalog.cypher"]))
+
+        assert lock =~ "IN SHARE ROW EXCLUSIVE MODE"
+        assert check =~ "count(n) AS cnt"
+        assert Enum.map(Ash.read!(Counter), & &1.count) == [5, 5]
       end)
     end
 

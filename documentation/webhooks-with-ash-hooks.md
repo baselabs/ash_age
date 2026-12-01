@@ -25,4 +25,4 @@ undoes the vertex and the edge together.
 An inbound handler runs as ordinary Ash code and can create or update ash_age
 resources. When a graph effect must happen exactly once, even if the same webhook
 arrives more than once, write it with the
-[race-free upsert pattern](idempotent-upserts.md).
+[exactly-once graph write pattern](idempotent-upserts.md).

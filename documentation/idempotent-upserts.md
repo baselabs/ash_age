@@ -3,22 +3,20 @@ SPDX-FileCopyrightText: 2025-2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Race-free upserts with ash_onetime
+# Exactly-once graph writes with ash_onetime
 
-ash_age's upsert is a **two-statement existence-MATCH-then-CREATE/SET** path,
-and AGE has **no unique constraint** to arbitrate identity — so two concurrent
-upserts of the same identity can both take the CREATE branch and land two
-vertices. That limitation is documented (see `usage-rules.md`), and it is
-exactly the class of problem [ash_onetime](https://hex.pm/packages/ash_onetime)
-exists to make impossible: PostgreSQL-authoritative, once-per-key admission.
+AshAge upserts serialize concurrent conflict checks for the same label.
+An upsert still executes on each call and can update the stored vertex.
+[ash_onetime](https://hex.pm/packages/ash_onetime) records the admission
+and response for a request key, so retries replay that response without
+running the graph action again.
 
 ## Why the pairing works
 
 An AGE graph **is PostgreSQL**. When the host reserves an ash_onetime
 admission claim in the same transaction that performs the graph write:
 
-- the claim insert is a plain PostgreSQL row insert protected by a **unique
-  constraint** — the arbiter AGE lacks;
+- a PostgreSQL unique constraint enforces one admission claim per request key;
 - a racing retry's claim insert blocks on the winner's uncommitted row and
   returns a typed result (`:request_in_progress`, or the stored response once
   the winner commits) instead of executing a second graph write;
@@ -100,7 +98,5 @@ guarantees:
 
 Any create/upsert where *duplicate execution* would be a data-integrity
 event rather than a cosmetic one: payment-like effects, external system
-mirrors, anything retried by an at-least-once caller. For plain
-"create-or-update by identity" without concurrent retries, the built-in
-upsert is fine — reserve the admission machinery for writes that must be
-exactly-once.
+mirrors, anything retried by an at-least-once caller. Use upsert to
+create or update by identity when each call should apply its own changes.

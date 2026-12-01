@@ -112,21 +112,23 @@ defmodule AshAge.QueryTest do
       q = query(sort: [{:count, :desc}], limit: 2)
       {cypher, _} = Query.update_cypher(q, :Person, "n.`name` = $name")
 
-      assert cypher =~ "WITH n ORDER BY n.`count` DESC LIMIT 2"
+      assert cypher =~ "WITH n ORDER BY n.`count` DESC, id(n) LIMIT 2"
       assert cypher =~ "SET n.`name` = $name"
     end
 
-    test "a no-sort limited query omits ORDER BY" do
+    test "a limited update without a sort orders the same slice for check and write" do
       q = query(limit: 5)
       {cypher, _} = Query.update_cypher(q, :Person, "n.`name` = $name")
-      refute cypher =~ "ORDER BY"
-      assert cypher =~ "WITH n LIMIT 5"
+      {check, _} = Query.duplicate_pk_cypher(q, :Person, [:id])
+
+      assert cypher =~ "WITH n ORDER BY id(n) LIMIT 5"
+      assert check =~ "WITH n ORDER BY id(n) LIMIT 5"
     end
 
     test "a sorted+limited+offset query emits ORDER BY between SKIP and LIMIT" do
       q = query(sort: [{:count, :asc}], offset: 3, limit: 2)
       {cypher, _} = Query.update_cypher(q, :Person, "n.`name` = $name")
-      assert cypher =~ "WITH n ORDER BY n.`count` ASC SKIP 3 LIMIT 2"
+      assert cypher =~ "WITH n ORDER BY n.`count` ASC, id(n) SKIP 3 LIMIT 2"
     end
 
     test "an unbounded query (no limit/offset) is a plain SET ... RETURN" do

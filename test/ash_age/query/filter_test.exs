@@ -44,7 +44,7 @@ defmodule AshAge.Query.FilterTest do
     test "eq backtick-quotes a Cypher-keyword attribute name (count)" do
       # `count` collides with the count() aggregate keyword — bare `n.count`
       # mis-parses in AGE (syntax error at the following operator). Property refs
-      # MUST be backtick-quoted, mirroring the SET side (Task 2 expr translator).
+      # must be backtick-quoted on both sides of a write.
       {:ok, query, clause} = Filter.translate(%Eq{left: ref(:count), right: 1}, q())
 
       assert clause == "n.`count` = $param1"
@@ -85,6 +85,18 @@ defmodule AshAge.Query.FilterTest do
       # the param carries the list value (order-independent — MapSet has no order)
       assert query.params |> Map.values() |> List.first() |> Enum.sort() == ["a", "b"]
     end
+  end
+
+  test "an incoming predicate uses bound properties and treats absent properties as null" do
+    query = %{q() | params: %{"active" => true}}
+    predicate = %Eq{left: ref(:active), right: true}
+
+    assert {:ok, bound, "$active = $param2"} = Filter.translate(predicate, query, query.params)
+    assert bound.params == %{"active" => true, "param2" => true}
+
+    predicate = %IsNil{left: ref(:missing), right: true}
+    assert {:ok, ^query, "null IS NULL"} = Filter.translate(predicate, query, query.params)
+    assert {:ok, ^query, "false"} = Filter.translate(false, query)
   end
 
   describe "is_nil" do

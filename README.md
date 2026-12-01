@@ -33,7 +33,7 @@ database to deploy or operate.
 
 | Area | What you get |
 |------|--------------|
-| **CRUD & bulk** | Resources as labeled vertices; `Ash.bulk_create` via `UNWIND`; bulk destroy by query (`destroy_query`); upserts via a two-statement MATCH-then-CREATE path (no `MERGE` — it's banned); single and composite primary keys |
+| **CRUD & bulk** | Resources as labeled vertices; `Ash.bulk_create` via `UNWIND`; bulk destroy by query (`destroy_query`); single and bulk upserts under a PostgreSQL label lock; single and composite primary keys |
 | **Aggregates** | `count` / `sum` / `avg` / `min` / `max` / `exists` over the resource's own records, with sub-filters |
 | **Atomic updates** | `Ash.Expr` atomics translate to Cypher — `Ash.update`/`bulk_update` via `update_query`, `Ash.update_many` (distinct changes per record) via `update_many` |
 | **Edges** | Create/destroy graph edges from actions, edge properties, incoming / outgoing / undirected |

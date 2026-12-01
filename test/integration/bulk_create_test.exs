@@ -107,10 +107,16 @@ defmodule AshAge.Integration.BulkCreateTest do
     attributes do
       uuid_primary_key(:id)
       attribute(:name, :string, public?: true)
+      attribute(:status, :string, default: "new", public?: true)
+      attribute(:title, :string, public?: true)
+    end
+
+    identities do
+      identity(:name, [:name])
     end
 
     actions do
-      default_accept([:name])
+      default_accept([:name, :status, :title])
       defaults([:read, :create])
     end
   end
@@ -415,31 +421,56 @@ defmodule AshAge.Integration.BulkCreateTest do
     end)
   end
 
-  # ------------------------------------------------------------------
-  # Scenario 7: a bulk UPSERT fails closed (no silent duplicate creates).
-  # ------------------------------------------------------------------
-  test "bulk_create with upsert?: true fails closed instead of duplicating rows" do
-    with_graph(
-      "itest_bulk_plain",
-      fn ->
-        result =
-          Ash.bulk_create(
-            [%{name: "x"}, %{name: "y"}],
-            Plain,
-            :create,
-            upsert?: true,
-            upsert_fields: [:name],
-            return_records?: false,
-            return_errors?: true
-          )
+  test "bulk upsert returns inserted, updated, and skipped records in input order" do
+    with_graph(:itest_bulk_plain, fn ->
+      editable = Ash.create!(Plain, %{name: "editable", status: "open", title: "old"})
+      locked = Ash.create!(Plain, %{name: "locked", status: "locked", title: "old"})
 
-        assert %Ash.BulkResult{status: :error, error_count: 2, errors: [first | _]} = result
-        assert Exception.message(first) =~ "bulk upsert is not supported"
+      inputs = [
+        %{name: "locked", title: "discarded"},
+        %{name: "insert", title: "inserted"},
+        %{name: "editable", status: "discarded", title: "updated"}
+      ]
 
-        assert {:ok, []} = Plain |> Ash.Query.for_read(:read) |> Ash.read()
-      end,
-      vlabels: ["Plain"]
-    )
+      assert %Ash.BulkResult{status: :success, records: [skipped, inserted, updated]} =
+               Ash.bulk_create(inputs, Plain, :create,
+                 upsert?: true,
+                 upsert_identity: :name,
+                 upsert_fields: [:title],
+                 upsert_condition: [status: "open"],
+                 return_skipped_upsert?: true,
+                 return_records?: true,
+                 sorted?: true
+               )
+
+      assert skipped.id == locked.id
+      assert skipped.title == "old"
+      assert Ash.Resource.get_metadata(skipped, :upsert_skipped)
+      assert inserted.name == "insert"
+      assert inserted.title == "inserted"
+      assert updated.id == editable.id
+      assert updated.status == "open"
+      assert updated.title == "updated"
+      assert length(Ash.read!(Plain)) == 3
+    end)
+  end
+
+  test "bulk upsert omits skipped conflicts unless requested" do
+    with_graph(:itest_bulk_plain, fn ->
+      locked = Ash.create!(Plain, %{name: "locked", title: "old"})
+      inputs = [%{name: "locked", title: "discarded"}, %{name: "insert", title: "saved"}]
+
+      assert %Ash.BulkResult{status: :success, records: [%{name: "insert"}]} =
+               Ash.bulk_create(inputs, Plain, :create,
+                 upsert?: true,
+                 upsert_identity: :name,
+                 upsert_fields: [:title],
+                 upsert_condition: false,
+                 return_records?: true
+               )
+
+      assert %{title: "old"} = Ash.get!(Plain, locked.id)
+    end)
   end
 
   test "bulk_create persists values passed separately from the SQL statement" do

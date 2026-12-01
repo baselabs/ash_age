@@ -35,9 +35,8 @@ defmodule AshAge.DataLayer do
   ## Capabilities
 
   Supports `:read`, `:create`, `:update`, `:destroy`, `:destroy_query`,
-  `:bulk_create`, single-record `:upsert` (a two-statement MATCH-then-CREATE/SET
-  path — AGE `MERGE` is banned for its performance bugs; BULK upserts fail
-  closed: AGE has no unique constraint to upsert a batch against), `:filter`
+  `:bulk_create`, single and bulk `:upsert` (MATCH-then-CREATE/SET under a
+  PostgreSQL label lock), `:filter`
   (eq/not_eq/gt/lt/gte/lte/in/is_nil, boolean and nested expressions, and the
   case-sensitive string predicates contains/string_starts_with/
   string_ends_with over plain `:string` attributes), aggregates
@@ -161,11 +160,13 @@ defmodule AshAge.DataLayer do
 
   @behaviour Ash.DataLayer
 
+  alias Ash.Actions.Helpers
   alias Ash.Actions.Helpers.Bulk, as: BulkHelpers
   alias Ash.Error.Changes.{InvalidAttribute, InvalidChanges, StaleRecord}
   alias Ash.Error.Invalid.TenantRequired
   alias Ash.Error.Query.InvalidFilterValue
   alias Ash.Error.Unknown.UnknownError
+  alias Ash.Resource.Attribute
   alias AshAge.Cypher.Expr
   alias AshAge.Cypher.Parameterized
   alias AshAge.DataLayer.Info
@@ -260,6 +261,7 @@ defmodule AshAge.DataLayer do
   def can?(_, :action_select), do: true
   def can?(_, :upsert), do: true
   def can?(_, :bulk_create), do: true
+  def can?(_, :bulk_upsert_return_skipped), do: true
   def can?(_, :destroy_query), do: true
   def can?(_, {:lateral_join, _}), do: false
   # Aggregates: count/sum/avg/min/max/exists over the resource's own
@@ -292,10 +294,7 @@ defmodule AshAge.DataLayer do
   # scope, then delegate to the update_query machinery. Added in 2.0.0.
   def can?(_, :update_many), do: true
   def can?(_, {:atomic, :update}), do: true
-  # {:atomic, :upsert} stays false: the two-statement existence-MATCH-then-SET
-  # upsert path is non-atomic, so an `expr(count+1)` there would race. Ash
-  # rejects upsert atomics at changeset validation; do_upsert/2's guard is the
-  # defense-in-depth (D-rev8).
+  # Atomic expressions are supported for updates.
   def can?(_, _), do: false
 
   # === Required Callbacks ===
@@ -442,7 +441,7 @@ defmodule AshAge.DataLayer do
   defp run_one_aggregate(query, agg, resource) do
     label = validated_label(resource)
 
-    # S7 invariant: a binary-storage field is stored as `$age64$` base64, which is
+    # A binary-storage field is stored as `$age64$` base64, which is
     # NOT byte-order-preserving. min/max over it would return the
     # lexicographically-extreme base64 string (silently wrong + a type mismatch);
     # sum/avg are nonsensical on ciphertext. Reject as UnsupportedFilter — the
@@ -543,7 +542,8 @@ defmodule AshAge.DataLayer do
         {:ok, hd(decode_records(resource, rows))}
 
       {:ok, _} ->
-        {:error, CreateFailed.exception(resource: resource, reason: "expected one created vertex")}
+        {:error,
+         CreateFailed.exception(resource: resource, reason: "expected one created vertex")}
 
       {:error, _} = error ->
         error
@@ -597,35 +597,16 @@ defmodule AshAge.DataLayer do
     |> unwrap_rls(resource)
   end
 
-  # Resolves the graph as single-create does, so a nil :context tenant fails
-  # closed; Ash batches by tenant, so the first changeset's graph serves the
-  # batch. A bulk upsert (`upsert?: true`) fails closed: AGE has no unique
-  # constraint to upsert against, and treating the batch as plain creates would
-  # duplicate rows. Callers upsert per record.
   defp bulk_create_body(resource, entries, opts) do
-    if Map.get(opts, :upsert?, false) do
-      {:error,
-       CreateFailed.exception(
-         resource: resource,
-         reason:
-           "bulk upsert is not supported (AGE has no unique constraint to upsert " <>
-             "against); use per-record Ash.create/2 with upsert?: true"
-       )}
-    else
-      bulk_create_grouped(resource, entries, opts)
-    end
-  end
-
-  defp bulk_create_grouped(resource, entries, opts) do
     case bulk_graph(resource, entries) do
       {:ok, graph} ->
-        if same_write_graph?(resource, graph, entries) do
+        if same_write_graph?(resource, graph, entries) and same_rls_tenant?(resource, entries) do
           do_bulk_create(resource, graph, entries, opts)
         else
           {:error,
            CreateFailed.exception(
              resource: resource,
-             reason: "mixed-tenant batch (all changesets must resolve one :context graph)"
+             reason: "mixed-tenant batch must share one graph and row-level security scope"
            )}
         end
 
@@ -642,6 +623,15 @@ defmodule AshAge.DataLayer do
   # the non-empty branch — bulk_create/3 short-circuits an empty batch past
   # with_rls entirely (nothing to scope) before this is ever reached.
   defp bulk_tenant([{changeset, _} | _]), do: Map.get(changeset, :to_tenant)
+
+  defp same_rls_tenant?(_resource, []), do: true
+
+  defp same_rls_tenant?(resource, entries) do
+    tenant = bulk_tenant(entries)
+
+    not rls?(resource) or
+      Enum.all?(entries, fn {changeset, _} -> changeset.to_tenant == tenant end)
+  end
 
   @impl true
   def update(resource, changeset) do
@@ -665,19 +655,16 @@ defmodule AshAge.DataLayer do
   defp do_update(resource, changeset) do
     case write_graph(resource, changeset) do
       {:ok, graph} ->
-        repo = Info.repo(resource)
         label = validated_label(resource)
-
         changed_attrs = changeset_to_properties(resource, changeset)
-
-        update_vertex(resource, changeset, repo, label, graph, changed_attrs)
+        update_vertex(resource, changeset, label, graph, changed_attrs)
 
       {:error, :tenant_required} ->
         {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
-  defp update_vertex(resource, changeset, repo, label, graph, changed_attrs) do
+  defp update_vertex(resource, changeset, label, graph, changed_attrs) do
     plain_set = set_clauses(changed_attrs)
 
     # Match on the resource's full primary key (composite or non-:id supported).
@@ -692,15 +679,13 @@ defmodule AshAge.DataLayer do
         # positional atomic params cannot collide with plain-attr params. Atomics
         # emit AFTER plain attributes: Cypher SET is last-wins, so for a same-attr
         # plain+atomic conflict the atomic wins (mirrors Ash's intent). An
-        # untranslatable expr fails CLOSED as UpdateFailed — never a silent drop
-        # (the S7 silent-drop class this arc closes).
+        # untranslatable expression returns UpdateFailed.
         case atomic_set_clauses(resource, changeset, Map.keys(params)) do
           {:ok, atomic_clauses, atomic_params} ->
             set_str = combine_set_clauses(plain_set, atomic_clauses)
 
             emit_update_cypher(
               resource,
-              repo,
               graph,
               label,
               pk,
@@ -727,7 +712,7 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp emit_update_cypher(resource, repo, graph, label, pk, where, set, params, changed_attrs) do
+  defp emit_update_cypher(resource, graph, label, pk, where, set, params, changed_attrs) do
     write = if set == "", do: "", else: "SET #{set}"
 
     cypher = """
@@ -741,7 +726,7 @@ defmodule AshAge.DataLayer do
       decode_update_result(
         resource,
         redacted_filter(pk),
-        execute_query(repo, sql, bindings, :write)
+        execute_query(Info.repo(resource), sql, bindings, :write)
       )
     end
   end
@@ -853,18 +838,14 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  # Upsert without MERGE: inside the action's transaction, an existence MATCH on
-  # identity and tenant, then SET when the vertex exists or CREATE when it does
-  # not. Concurrent upserts of the same identity can both create, because AGE
-  # enforces no uniqueness. A host that needs race protection enforces
-  # uniqueness outside AGE.
-
   @impl true
-  def upsert(resource, changeset, identity_fields, _identity) do
+  def upsert(resource, changeset, identity_fields, identity) do
     Telemetry.span(:upsert, %{resource: resource, multitenancy: strategy(resource)}, fn ->
+      repo = Info.repo(resource)
+
       result =
-        with_rls(resource, Map.get(changeset, :to_tenant), Info.repo(resource), fn ->
-          do_upsert(resource, changeset, identity_fields)
+        with_rls(resource, changeset.to_tenant, repo, fn ->
+          do_upsert(resource, changeset, identity_fields, identity)
         end)
         |> unwrap_rls(resource)
 
@@ -878,142 +859,312 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp do_upsert(resource, changeset, identity_fields) do
-    # Upsert REJECTS atomics: the two-statement existence-MATCH-then-SET path is
-    # non-atomic (AGE enforces no PK uniqueness + the no-MERGE rule), so an
-    # `expr(count + 1)` there would read-modify-write against a value that can
-    # change between the existence count and the SET — a silent stale write.
-    # Fail closed with a value-free error rather than race or silently drop
-    # (the S7 silent-drop class). Owned by a follow-up if a host genuinely needs
-    # atomic upsert increments (would require a UNIQUE index on the identity,
-    # unprobed on this AGE build).
-    if changeset.atomics != [] do
-      {:error,
-       CreateFailed.exception(
-         resource: resource,
-         reason: "atomics are not supported on upsert (non-atomic two-statement path)"
-       )}
+  defp do_upsert(resource, changeset, fields, identity) do
+    repo = Info.repo(resource)
+    label = validated_label(resource)
+    entry = {changeset, changeset_to_properties(resource, changeset)}
+    opts = %{upsert_keys: fields, identity: identity}
+
+    with {:ok, graph} <- write_graph(resource, changeset),
+         {:ok, prepared} <- prepare_upsert(resource, graph, label, entry, opts) do
+      with_vertex_write_lock(repo, graph, label, fn rls_active? ->
+        run_upsert(repo, resource, changeset, prepared, rls_active?)
+      end)
     else
-      upsert_do(resource, changeset, identity_fields)
-    end
-  end
-
-  defp upsert_do(resource, changeset, identity_fields) do
-    case write_graph(resource, changeset) do
-      {:ok, graph} ->
-        repo = Info.repo(resource)
-        label = validated_label(resource)
-        props = changeset_to_properties(resource, changeset)
-
-        case encode_check(props) do
-          {:error, attr} ->
-            {:error, encode_error(attr)}
-
-          :ok ->
-            upsert_vertex(resource, changeset, repo, label, graph, props, identity_fields)
-        end
-
-      {:error, :tenant_required} ->
-        {:error, TenantRequired.exception(resource: resource)}
-    end
-  end
-
-  defp upsert_vertex(resource, changeset, repo, label, graph, props, identity_fields) do
-    # `identity_fields` (built by Ash at create.ex:298-313) already carries the
-    # cross-tenant scoping where it belongs: for `:attribute` multitenancy Ash
-    # PREPENDS the multitenancy attribute to a per-tenant identity
-    # (`Enum.uniq([mt_attr | keys])`); for `all_tenants?: true` identities it
-    # intentionally excludes it (global upsert); for PK-based upsert it passes the
-    # primary key. So identity_pairs is the COMPLETE, correct match — no separate
-    # tenant predicate is needed (and adding one would WRONGLY scope `all_tenants?`
-    # identities, breaking global upsert). Verified: the C2 design-adversarial
-    # concern (changeset.filter is nil on the create path) is resolved by Ash's
-    # identity construction, not by a layer-level predicate.
-    identity_pairs = identity_pairs(resource, changeset, identity_fields)
-
-    case upsert_existence(repo, label, graph, identity_pairs) do
-      {:ok, count} when count > 0 ->
-        # Present (same tenant — identity_fields excluded cross-tenant rows).
-        upsert_update_branch(resource, repo, label, graph, props, identity_pairs)
-
-      {:ok, 0} ->
-        # Absent OR cross-tenant-excluded → CREATE (Ash force-set the tenant attr
-        # for :attribute; :context resolved the tenant's graph via write_graph).
-        create_vertex(resource, repo, label, graph, props)
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  # F1: identity match values come from `Ash.Changeset.get_attribute/2` — the
-  # PENDING new value — NOT `get_data/2` (which reads `changeset.data`, an empty
-  # struct on the create-path → nil → always-CREATE). Each value is serialized by
-  # the attribute's type+constraints so the match carries the stored wire form.
-  defp identity_pairs(resource, changeset, identity_fields) do
-    Enum.map(identity_fields, fn field ->
-      attr = Ash.Resource.Info.attribute(resource, field)
-      type = if attr, do: attr.type, else: nil
-      constraints = if attr && is_list(attr.constraints), do: attr.constraints, else: []
-      value = Ash.Changeset.get_attribute(changeset, field)
-      {field, Cast.serialize_value(value, {type, constraints})}
-    end)
-  end
-
-  defp upsert_match_clause(identity_pairs) do
-    pk_match_clause(identity_pairs, %{})
-  end
-
-  # Existence check: MATCH by identity_fields, count, LIMIT 1. identity_fields is
-  # the barrier (tenant-scoped for per-tenant identities via Ash's mt-attr
-  # prepend); with_rls adds defense-in-depth read-confidentiality around it.
-  defp upsert_existence(repo, label, graph, identity_pairs) do
-    {where, match_params} = upsert_match_clause(identity_pairs)
-    cypher = "MATCH (n:#{label}) WHERE #{where} RETURN count(n) AS c LIMIT 1"
-
-    case build_and_query(repo, graph, cypher, match_params, :read, c: :agtype) do
-      {:ok, %{rows: [[count_text]]}} -> {:ok, Agtype.decode(count_text)}
-      {:ok, %{rows: []}} -> {:ok, 0}
+      {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
       {:error, _} = error -> error
     end
   end
 
-  # Update branch: MATCH by identity_fields, SET the non-PK attrs, RETURN n.
-  # identity_fields carries the same tenant scoping as the existence check, so the
-  # SET is bounded to the caller's tenant (a cross-tenant duplicate sharing the
-  # identity is excluded by identity_fields' mt-attr). decode_update_result
-  # handles 1-row / multi-row / empty (multi-row = within-tenant duplicates, an
-  # error since AGE allows them outside Ash).
-  defp upsert_update_branch(resource, repo, label, graph, props, identity_pairs) do
-    # Exclude the primary key from the SET: Ash generates a fresh PK per changeset,
-    # so SETting it would overwrite the matched row's identity (a uuid PK would be
-    # rewritten to the new changeset's id, desyncing Ash's reference to the row).
-    # AshPostgres upsert semantics: conflict on the identity, PK unchanged.
-    pk_fields = resource |> Ash.Resource.Info.primary_key() |> MapSet.new()
+  defp prepare_upsert(resource, graph, label, {changeset, props}, opts) do
+    identity = opts[:identity]
+    keys = opts[:upsert_keys] || Ash.Resource.Info.primary_key(resource)
+    opts = Map.put(opts, :upsert_keys, keys)
+    query = %AshAge.Query{resource: resource, graph: graph, label: label, params: props}
 
-    update_props =
-      Map.reject(props, fn {key, _} ->
-        MapSet.member?(pk_fields, String.to_existing_atom(key))
+    with :ok <- validate_upsert(resource, changeset, keys),
+         {:ok, identity_filter} <- upsert_identity_filter(resource, identity),
+         {:ok, conflict} <-
+           upsert_conflict(query, changeset, keys, identity, identity_filter, props),
+         {:ok, {update, params, update_props}} <-
+           prepare_conflict_update(conflict, changeset, props, opts),
+         {:ok, {insert, bindings}} <-
+           prepare_write(
+             graph,
+             create_cypher(label, props),
+             params,
+             Map.merge(props, update_props)
+           ) do
+      {:ok,
+       %{
+         insert: insert,
+         match: conflict_statement(conflict),
+         update: update,
+         bindings: bindings,
+         keys: keys,
+         values: Map.get(conflict, :values),
+         identity_filter: identity_filter
+       }}
+    end
+  end
+
+  defp validate_upsert(resource, %{atomics: [_ | _]}, _keys) do
+    {:error,
+     CreateFailed.exception(resource: resource, reason: "atomics are not supported on upsert")}
+  end
+
+  defp validate_upsert(resource, _changeset, keys) do
+    skip = Info.skip(resource)
+
+    if keys != [] and
+         Enum.all?(keys, &(Ash.Resource.Info.attribute(resource, &1) && &1 not in skip)) do
+      :ok
+    else
+      {:error,
+       CreateFailed.exception(resource: resource, reason: "upsert keys must be stored attributes")}
+    end
+  end
+
+  defp upsert_identity_filter(resource, identity) do
+    base = Ash.Resource.Info.base_filter(resource)
+    predicate = identity && identity.where
+    filters = Enum.reject([base, predicate], &is_nil/1)
+
+    with {:ok, filter} <-
+           Ash.Filter.parse(resource, if(filters == [], do: nil, else: [and: filters])),
+         :ok <- validate_local_upsert_filter(resource, filter) do
+      {:ok, filter}
+    end
+  end
+
+  defp validate_local_upsert_filter(_resource, nil), do: :ok
+
+  defp validate_local_upsert_filter(resource, filter) do
+    skip = Info.skip(resource)
+
+    if Enum.all?(Ash.Filter.list_refs(filter), &stored_upsert_ref?(&1, skip)) do
+      :ok
+    else
+      {:error,
+       CreateFailed.exception(
+         resource: resource,
+         reason: "upsert filters must refer to stored attributes on the resource"
+       )}
+    end
+  end
+
+  defp stored_upsert_ref?(
+         %{attribute: %Attribute{name: name}, relationship_path: []},
+         skip
+       ) do
+    name not in skip
+  end
+
+  defp stored_upsert_ref?(_ref, _skip), do: false
+
+  defp upsert_conflict(query, changeset, keys, identity, identity_filter, props) do
+    values = Enum.map(keys, &{&1, Ash.Changeset.get_attribute(changeset, &1)})
+    nils_distinct? = is_nil(identity) or identity.nils_distinct?
+    filter = identity_filter || %Ash.Filter{}
+
+    # A partial identity constrains both records. Evaluate the incoming predicate
+    # with the same Cypher operators and null semantics used for the stored row.
+    with {:ok, query, stored} <- Filter.translate(filter, query),
+         {:ok, query, incoming} <- Filter.translate(filter, query, props) do
+      if nils_distinct? and Enum.any?(values, &is_nil(elem(&1, 1))) do
+        {:ok, %{query: query, match: nil}}
+      else
+        {:ok, upsert_match(query, [stored, incoming], values)}
+      end
+    end
+  end
+
+  defp upsert_match(query, predicates, values) do
+    types = Info.attribute_types(query.resource)
+
+    {clauses, query} =
+      Enum.map_reduce(values, query, fn {field, value}, query ->
+        field_name = AshAge.Migration.validate_identifier!(field)
+
+        if is_nil(value) do
+          {"n.`#{field_name}` IS NULL", query}
+        else
+          {query, param} =
+            AshAge.Query.add_param(query, Cast.serialize_value(value, Map.fetch!(types, field)))
+
+          {"n.`#{field_name}` = #{param}", query}
+        end
       end)
 
-    set_clause = set_clauses(update_props)
-    {where, match_params} = upsert_match_clause(identity_pairs)
-    params = Map.merge(props, match_params)
+    where = (predicates ++ clauses) |> Enum.reject(&(&1 == "")) |> Enum.join(" AND ")
+    match = "MATCH (n:#{query.label}) WHERE #{where}"
+    %{query: query, match: match, values: values}
+  end
 
-    cypher =
-      if set_clause == "" do
-        # No non-PK attrs to update — a no-op MATCH...RETURN (the existence check
-        # already proved the row exists).
-        "MATCH (n:#{label}) WHERE #{where} RETURN n"
-      else
-        "MATCH (n:#{label}) WHERE #{where} SET #{set_clause} RETURN n"
+  defp prepare_conflict_update(%{match: nil, query: query}, _changeset, _props, _opts) do
+    {:ok, {nil, query.params, %{}}}
+  end
+
+  defp prepare_conflict_update(%{match: match, query: query}, changeset, props, opts) do
+    props = upsert_update_properties(changeset, props, opts)
+    {query, set} = upsert_set(query, props)
+    incoming = struct(changeset.data, changeset.attributes)
+
+    with {:ok, filter} <- upsert_condition(changeset, incoming),
+         :ok <- validate_local_upsert_filter(changeset.resource, filter),
+         {:ok, query, condition} <- Filter.translate(filter, query) do
+      where = if condition == "", do: "", else: " AND (#{condition})"
+      sql = Parameterized.statement(query.graph, match <> where <> set <> " RETURN n", n: :agtype)
+      {:ok, {sql, query.params, props}}
+    end
+  end
+
+  defp upsert_condition(%{filter: nil}, _incoming), do: {:ok, %Ash.Filter{}}
+
+  defp upsert_condition(changeset, incoming) do
+    Ash.Filter.hydrate_refs(changeset.filter, %{
+      resource: changeset.resource,
+      conflicting_upsert_values: incoming
+    })
+  end
+
+  defp upsert_update_properties(changeset, props, opts) do
+    explicit = Map.keys(changeset.attributes) -- changeset.defaults
+
+    fields =
+      opts[:upsert_fields] || changeset.context[:private][:upsert_fields] ||
+        explicit -- opts.upsert_keys
+
+    picked = Map.take(props, Enum.map(fields, &Atom.to_string/1))
+
+    if map_size(picked) > 0 and touch_upsert_defaults?(changeset, opts) do
+      defaults =
+        Ash.Changeset.set_defaults(%{changeset | attributes: %{}, defaults: []}, :update, true)
+
+      excluded = Enum.map(opts.upsert_keys, &Atom.to_string/1)
+
+      changeset.resource
+      |> changeset_to_properties(defaults)
+      |> Map.drop(excluded)
+      |> Map.merge(picked, fn _key, default, incoming ->
+        if is_nil(incoming), do: default, else: incoming
+      end)
+    else
+      picked
+    end
+  end
+
+  defp touch_upsert_defaults?(changeset, opts) do
+    opts[:touch_update_defaults?] != false and
+      changeset.context[:private][:touch_update_defaults?] != false and
+      changeset.context[:data_layer][:touch_update_defaults?] != false
+  end
+
+  defp upsert_set(query, props) do
+    {clauses, query} =
+      Enum.map_reduce(props, query, fn {key, value}, query ->
+        field = AshAge.Migration.validate_identifier!(key)
+
+        if Map.fetch(query.params, key) === {:ok, value} do
+          {"n.`#{field}` = $#{field}", query}
+        else
+          {query, param} = AshAge.Query.add_param(query, value)
+          {"n.`#{field}` = #{param}", query}
+        end
+      end)
+
+    set = if clauses == [], do: "", else: " SET " <> Enum.join(clauses, ", ")
+    {query, set}
+  end
+
+  defp run_upsert(repo, resource, changeset, prepared, rls_active?) do
+    with :ok <- validate_upsert_visibility(changeset, prepared, rls_active?),
+         {:ok, records} <- find_upsert_conflicts(repo, resource, prepared) do
+      case records do
+        [] -> execute_vertex_create(resource, repo, prepared.insert, prepared.bindings)
+        [record] -> update_upsert_conflict(repo, resource, changeset, prepared, record)
+        _ -> duplicate_identity_error(resource)
       end
+    end
+  end
 
-    decode_update_result(
-      resource,
-      redacted_filter(identity_pairs),
-      build_and_query(repo, graph, cypher, params, :write)
-    )
+  defp validate_upsert_visibility(changeset, prepared, true) do
+    tenant_attribute = Ash.Resource.Info.multitenancy_attribute(changeset.resource)
+
+    if is_nil(prepared.match) or tenant_attribute in prepared.keys do
+      :ok
+    else
+      {:error,
+       CreateFailed.exception(
+         resource: changeset.resource,
+         reason: "row-level security hides records outside the upsert identity scope"
+       )}
+    end
+  end
+
+  defp validate_upsert_visibility(_changeset, _prepared, false), do: :ok
+
+  defp duplicate_identity_error(resource) do
+    {:error,
+     CreateFailed.exception(
+       resource: resource,
+       reason: "upsert matched multiple vertices for one identity"
+     )}
+  end
+
+  defp conflict_statement(%{match: nil}), do: nil
+
+  defp conflict_statement(%{query: query, match: match}) do
+    Parameterized.statement(query.graph, match <> " RETURN n LIMIT 2", n: :agtype)
+  end
+
+  defp find_upsert_conflicts(_repo, _resource, %{match: nil}), do: {:ok, []}
+
+  defp find_upsert_conflicts(repo, resource, %{match: match, bindings: bindings}) do
+    with {:ok, %{rows: rows}} <- execute_query(repo, match, bindings, :read) do
+      {:ok, decode_records(resource, rows)}
+    end
+  end
+
+  defp update_upsert_conflict(repo, resource, changeset, prepared, conflict_record) do
+    case execute_query(repo, prepared.update, prepared.bindings, :write) do
+      {:ok, %{rows: []}} ->
+        {:ok, skipped_upsert(changeset, prepared, conflict_record)}
+
+      result ->
+        decode_update_result(resource, redacted_filter(prepared.values), result)
+    end
+  end
+
+  defp skipped_upsert(changeset, prepared, record) do
+    filters =
+      Enum.map(prepared.values, fn
+        {key, nil} -> {key, [is_nil: true]}
+        pair -> pair
+      end)
+
+    tenant_filter = Helpers.upsert_tenant_filter(changeset) || []
+
+    query =
+      changeset.resource
+      |> Ash.Query.do_filter(filters)
+      |> Ash.Query.do_filter(prepared.identity_filter)
+      |> Ash.Query.do_filter(tenant_filter)
+      |> Ash.Query.set_tenant(changeset.tenant)
+
+    callback = fn ->
+      if Enum.all?(tenant_filter, fn {field, value} -> Map.fetch!(record, field) == value end) do
+        {:ok, Ash.Resource.put_metadata(record, :upsert_skipped, true)}
+      else
+        {:error,
+         StaleRecord.exception(
+           resource: changeset.resource,
+           filter: redacted_filter(prepared.values)
+         )}
+      end
+    end
+
+    {:upsert_skipped, query, callback}
   end
 
   @impl true
@@ -1053,15 +1204,7 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  # === update_query/4 (bulk atomic update — expr-cypher-translator arc, 2.0.0) ===
-  #
-  # Applies ONE changeset (plain attributes + translated atomics) to every record
-  # the query matches, in a single MATCH/WHERE/SET/RETURN. Scoping source is
-  # `build_where(query)` (query.expression) — the :attribute tenant predicate arrives
-  # there via Ash's handle_attribute_multitenancy, NOT changeset.filter (which Ash
-  # nils before the DL runs — adversarial Challenge 1). On a 0-row match returns
-  # `:ok` (the bulk contract, Challenge 7) — NOT StaleRecord.
-
+  # Ash adds the mutation and tenant filters to the query before dispatch.
   @impl true
   def update_query(query, changeset, resource, opts) do
     case validate_expression(query) do
@@ -1114,22 +1257,11 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  # update_many receives NO query (the contract is `{resource, changesets, opts}`) —
-  # each group synthesizes its own AshAge.Query carrying the group's shared Ash
-  # filter, the `:attribute` tenant discriminator (built from opts[:tenant], which
-  # lives in bulk_update_options NOT on each changeset — Challenge 2), and a
-  # PK-restriction bounding the SET to exactly this group's records. Then it
-  # delegates to update_query_body (the same machinery bulk_update uses).
+  # Each group builds a query from its shared filter, tenant, and primary keys.
   defp update_many_body(resource, changesets, opts, tenant) do
     label = validated_label(resource)
 
-    # Fail closed on a blank tenant for a multitenant resource that REQUIRES one.
-    # :context is caught by update_many_graph below; :attribute is caught HERE —
-    # applying the parse fn to nil would scope the SET to a phantom tenant
-    # (wrong-empty, not an error), and a missing discriminator would be a silent
-    # cross-tenant write (the recurring class). A `global? true` :attribute
-    # resource legitimately allows a nil tenant (cross-vendor closeout finding:
-    # the prior guard over-rejected it), so consult multitenancy_global?/1.
+    # A missing tenant is allowed for global attribute-multitenant resources.
     if Ash.Resource.Info.multitenancy_strategy(resource) == :attribute and
          not Ash.Resource.Info.multitenancy_global?(resource) and
          tenant in [nil, ""] do
@@ -1326,14 +1458,7 @@ defmodule AshAge.DataLayer do
   defp scope_to_tenant(query, resource, tenant) do
     strategy = Ash.Resource.Info.multitenancy_strategy(resource)
 
-    # Gate on TENANT PRESENCE (non-nil), not on `global?` and not on `""`. Ash's
-    # `handle_attribute_multitenancy` (read.ex:2749-2756) adds the discriminator
-    # whenever `query.tenant` is set; Ash preserves a `""` tenant bitstring
-    # (to_tenant.ex:34), so `""` is a provided tenant that MUST scope (to its
-    # value), not a blank to skip. Gating on `tenant not in [nil, ""]` (a prior
-    # revision) treated `""` as blank, so a global resource with `tenant=""` got
-    # no discriminator and the PK scope alone could match a duplicate-PK row in
-    # another tenant (cross-vendor delta-3 finding). `nil` is the only "no tenant".
+    # Ash treats an empty string as a supplied tenant and scopes to it.
     if strategy == :attribute and tenant != nil do
       attr = Ash.Resource.Info.multitenancy_attribute(resource)
 
@@ -1457,32 +1582,20 @@ defmodule AshAge.DataLayer do
        ) do
     pk_fields = Ash.Resource.Info.primary_key(resource)
 
-    # Pre-write duplicate-PK check: AGE enforces no PK uniqueness, so a bulk SET
-    # could write multiple physical rows for one input PK. Detecting it BEFORE the
-    # SET (keyed on SOURCE PKs) means the failure is clean under any transaction
-    # mode, and a SET that rewrites the PK can't evade it. One grouped-count query.
-    #
-    # The check and SET are separate statements. Under READ COMMITTED (Ash's
-    # default) a concurrent same-PK INSERT between them is a TOCTOU window; and a
-    # LIMIT-without-ORDER-BY update has a non-deterministic slice (the check and
-    # SET could pick different rows). AGE provides no PK constraints (Postgres/ETS
-    # enforce these at the DB), so ash_age cannot make check+set atomic. The
-    # post-write defense-in-depth below + the action transaction catch the common
-    # case; airtight protection on duplicate-bearing data needs SERIALIZABLE
-    # isolation or external dedup. Ash-managed creates enforce UUID uniqueness, so
-    # duplicates only arise from external corruption.
-    with :ok <- precheck_no_duplicate_pk(query, label, pk_fields, resource) do
-      run_update_set(
-        query,
-        label,
-        set_str,
-        changed_attrs,
-        atomic_params,
-        resource,
-        return_records?,
-        changeset
-      )
-    end
+    with_vertex_write_lock(query.repo, query.graph, label, fn _rls_active? ->
+      with :ok <- precheck_no_duplicate_pk(query, label, pk_fields, resource) do
+        run_update_set(
+          query,
+          label,
+          set_str,
+          changed_attrs,
+          atomic_params,
+          resource,
+          return_records?,
+          changeset
+        )
+      end
+    end)
   end
 
   defp precheck_no_duplicate_pk(query, label, pk_fields, resource) do
@@ -1612,7 +1725,7 @@ defmodule AshAge.DataLayer do
     # name that a SET attribute uses. Without this, an attribute literally named
     # `param<N>` would share its `$paramN` ref between the WHERE and the SET on
     # the bulk-update path (filter translated here at query-build, before SET
-    # attrs are known) — a silent wrong-write (cross-vendor finding). The
+    # attrs are known). The
     # per-record path already reserves changed_attrs in `changeset_where`; this
     # covers the bulk path + reads. Seeds are `nil` placeholders dropped before
     # the SET merge in run_update_query.
@@ -1781,7 +1894,7 @@ defmodule AshAge.DataLayer do
   # refs for filters / PK / tenant scoping. Structurally prevents a scoping
   # `$paramN` from sharing a name with a SET attr (`$<attr>`) — which, for an
   # attribute literally named `param<N>`, would bind one value to both the WHERE
-  # and the SET (silent wrong-write, cross-vendor finding). Existing real params
+  # and the SET. Existing real params
   # are preserved (Map.merge: `query.params` wins). The seeds are dropped from
   # `where_params` in `run_update_query` before the SET values merge.
   def reserve_attr_params(query, resource) do
@@ -1922,6 +2035,75 @@ defmodule AshAge.DataLayer do
       {:error, normalize_db_error(reason, :write)}
   end
 
+  # AGE implements CREATE and SET against PostgreSQL label tables. Keep the
+  # relation stable across the existence/cardinality check and the mutation.
+  defp with_vertex_write_lock(repo, graph, label, fun) do
+    operation = fn ->
+      with {:ok, rls_active?} <- lock_vertex_label(repo, graph, label) do
+        fun.(rls_active?)
+      end
+    end
+
+    if repo.in_transaction?() do
+      operation.()
+    else
+      run_transaction(repo, fn -> rollback_on_error(repo, operation.()) end)
+      |> case do
+        {:ok, result} -> result
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp lock_vertex_label(repo, graph, label) do
+    sql = """
+    SELECT current_setting('transaction_isolation'),
+           to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL
+    """
+
+    case execute_query(repo, sql, [to_string(graph), label], :read) do
+      {:ok, %{rows: [[level, exists?]]}} when level in ["read committed", "read uncommitted"] ->
+        lock_label_relation(repo, graph, label, exists?)
+
+      {:ok, _} ->
+        {:error,
+         InvalidChanges.exception(
+           message: "upserts and bulk updates require READ COMMITTED visibility for label locks"
+         )}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp lock_label_relation(repo, graph, label, true) do
+    sql =
+      "SELECT pg_catalog.row_security_active(to_regclass(format('%I.%I', $1::text, $2::text)))"
+
+    with {:ok, _} <- lock_relation(repo, graph, label),
+         {:ok, %{rows: [[active?]]}} <- execute_query(repo, sql, [to_string(graph), label], :read) do
+      {:ok, active?}
+    end
+  end
+
+  defp lock_label_relation(repo, graph, label, false) do
+    # A new vertex label inherits from this table. Its creation needs a
+    # conflicting inheritance lock even if it comes from a direct Cypher call.
+    sql = "SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL"
+
+    with {:ok, _} <- lock_relation(repo, graph, "_ag_label_vertex"),
+         {:ok, %{rows: [[exists?]]}} <- execute_query(repo, sql, [to_string(graph), label], :read) do
+      if exists?, do: lock_label_relation(repo, graph, label, true), else: {:ok, false}
+    end
+  end
+
+  defp lock_relation(repo, graph, label) do
+    graph = AshAge.Migration.validate_identifier!(graph)
+    label = AshAge.Migration.validate_identifier!(label)
+    sql = ~s|LOCK TABLE ONLY "#{graph}"."#{label}" IN SHARE ROW EXCLUSIVE MODE|
+    execute_query(repo, sql, [], :write)
+  end
+
   defp handle_database_exception(%module{} = error, kind, _stacktrace)
        when module in @driver_errors,
        do: {:error, normalize_db_error(error, kind)}
@@ -1996,9 +2178,6 @@ defmodule AshAge.DataLayer do
   end
 
   @doc false
-  # Delegates to AshAge.Type.Cast.serialize_value/2 — the encoder moved to Cast
-  # (level 2) in S7 so Query.Filter (level 3) can share it. Kept as a shim so
-  # existing callers keep their entry point.
   def serialize_value(value, type), do: Cast.serialize_value(value, type)
 
   # Resolves the AGE graph for a bulk batch. An empty batch has no changeset to
@@ -2026,6 +2205,17 @@ defmodule AshAge.DataLayer do
 
   defp do_bulk_create(_resource, _graph, [], _opts), do: :ok
 
+  defp do_bulk_create(resource, graph, entries, %{upsert?: true} = opts) do
+    repo = Info.repo(resource)
+    label = validated_label(resource)
+
+    with {:ok, prepared} <- prepare_bulk_upserts(resource, graph, label, entries, opts) do
+      with_vertex_write_lock(repo, graph, label, fn rls_active? ->
+        run_bulk_upserts(repo, resource, prepared, opts, rls_active?)
+      end)
+    end
+  end
+
   defp do_bulk_create(resource, graph, entries, opts) do
     repo = Info.repo(resource)
     label = validated_label(resource)
@@ -2040,6 +2230,52 @@ defmodule AshAge.DataLayer do
       run_bulk_groups(resource, repo, groups, return_records?)
     end
   end
+
+  defp prepare_bulk_upserts(resource, graph, label, entries, opts) do
+    entries
+    |> Enum.reduce_while({:ok, []}, fn {changeset, _props} = entry, {:ok, acc} ->
+      case prepare_upsert(resource, graph, label, entry, opts) do
+        {:ok, prepared} -> {:cont, {:ok, [{changeset, prepared} | acc]}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, prepared} -> {:ok, Enum.reverse(prepared)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp run_bulk_upserts(repo, resource, entries, opts, rls_active?) do
+    entries
+    |> Enum.reduce_while({:ok, []}, fn {changeset, prepared}, {:ok, acc} ->
+      repo
+      |> run_upsert(resource, changeset, prepared, rls_active?)
+      |> bulk_upsert_result(changeset, opts, acc)
+    end)
+    |> bulk_upsert_records(Map.get(opts, :return_records?, false))
+  end
+
+  defp bulk_upsert_records({:ok, records}, true), do: {:ok, Enum.reverse(records)}
+  defp bulk_upsert_records({:ok, _records}, false), do: :ok
+  defp bulk_upsert_records({:error, _} = error, _return_records?), do: error
+
+  defp bulk_upsert_result({:ok, {:upsert_skipped, _query, callback}}, changeset, opts, acc) do
+    if opts[:return_records?] && opts[:return_skipped_upsert?] do
+      case callback.() do
+        {:ok, record} -> {:cont, {:ok, [put_bulk_metadata(record, changeset) | acc]}}
+        {:error, %StaleRecord{}} -> {:cont, {:ok, acc}}
+      end
+    else
+      {:cont, {:ok, acc}}
+    end
+  end
+
+  defp bulk_upsert_result({:ok, record}, changeset, %{return_records?: true}, acc) do
+    {:cont, {:ok, [put_bulk_metadata(record, changeset) | acc]}}
+  end
+
+  defp bulk_upsert_result({:ok, _record}, _changeset, _opts, acc), do: {:cont, {:ok, acc}}
+  defp bulk_upsert_result({:error, _} = error, _changeset, _opts, _acc), do: {:halt, error}
 
   defp prepare_bulk_groups(graph, label, groups) do
     groups
@@ -2145,9 +2381,13 @@ defmodule AshAge.DataLayer do
 
       record = struct(resource, attrs)
 
-      %{record | __meta__: %Metadata{state: :loaded, schema: resource}}
-      |> BulkHelpers.put_metadata(changeset)
+      put_bulk_metadata(record, changeset)
     end)
+  end
+
+  defp put_bulk_metadata(%resource{} = record, changeset) do
+    %{record | __meta__: %Metadata{state: :loaded, schema: resource}}
+    |> BulkHelpers.put_metadata(changeset)
   end
 
   @doc false

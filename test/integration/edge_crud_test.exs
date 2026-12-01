@@ -8,13 +8,9 @@ defmodule AshAge.Integration.EdgeCrudTest do
   Apache AGE instance. Proves: edge create + independent traversal read-back,
   string AND non-scalar (binary/datetime) property round-trip, destroy, in-transaction
   atomicity (vertex + edge roll back together on a bad destination), and that a
-  stored `:outgoing` edge is reachable from BOTH ends via an undirected `:both`
-  match (the S4 contract that binds S5).
+  stored `:outgoing` edge is reachable from either end via an undirected match.
 
-  Edges are not first-class Ash-readable yet (S5), so edge properties and edge
-  existence are asserted via INDEPENDENT Cypher read-backs through the DataCase
-  `cypher_query/3` seam + `Agtype.decode/1` — never off the CREATE statement's own
-  RETURN.
+  The tests verify edge properties and existence with separate Cypher reads.
   """
   use AshAge.DataCase, async: false
   @moduletag :integration
@@ -352,7 +348,7 @@ defmodule AshAge.Integration.EdgeCrudTest do
     end
   end
 
-  test "binary-PK endpoints: edge create + destroy match the stored tagged form (S7)" do
+  test "edge creation and removal match endpoints with binary primary keys" do
     a = <<0, 255, 20>>
     b = <<0, 255, 21>>
 
@@ -410,8 +406,7 @@ defmodule AshAge.Integration.EdgeCrudTest do
 
         assert Agtype.decode(from_a) == "b"
 
-        # From b's end, the SAME stored :outgoing edge is reachable undirected — the
-        # S4 contract S5 relies on.
+        # The same edge is reachable from the other endpoint.
         assert {:ok, %{num_rows: 1, rows: [[from_b]]}} =
                  cypher_query(
                    "itest_s4_peer",

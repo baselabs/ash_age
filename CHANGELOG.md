@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Honor upsert identities, partial predicates, conflict conditions, and update fields and defaults.
+- Support bulk upserts and correlate inserted, updated, and skipped records with their inputs.
+- Serialize upsert conflict detection and bulk update cardinality checks with PostgreSQL label locks.
 - Encode each write parameter document once and prepare all bulk create groups before writing.
 - Apply the update query's scope to no-op atomic updates and return matched records when requested.
 - Preserve already-loaded fields and relationships when applying a single-record atomic update.
