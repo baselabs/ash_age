@@ -58,6 +58,7 @@ defmodule AshAge.Type.Cast do
   # without this, a type whose storage class depends on constraints would
   # verify one way and store another.
   defp normalize_spec({type, constraints}) when is_list(constraints), do: {type, constraints}
+
   defp normalize_spec(type) do
     type = Ash.Type.get_type(type)
 
@@ -97,6 +98,7 @@ defmodule AshAge.Type.Cast do
   defp to_wire(nil, _storage, _constraints), do: nil
   defp to_wire(value, :binary, _constraints), do: encode_binary(value)
   defp to_wire(value, :uuid, _constraints), do: UUID.load!(value)
+
   defp to_wire(%Date{} = value, storage, _constraints) when storage in [nil, :date],
     do: Date.to_iso8601(value)
 
