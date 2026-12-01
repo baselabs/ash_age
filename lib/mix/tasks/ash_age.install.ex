@@ -30,6 +30,7 @@ if Code.ensure_loaded?(Igniter) do
     alias Igniter.Project.Application, as: ProjectApplication
     alias Igniter.Project.Config, as: ProjectConfig
     alias Igniter.Project.Module, as: ProjectModule
+    alias Sourceror.Patch
     alias Sourceror.Zipper
 
     @age_extension AshAge.Postgrex.AgtypeExtension
@@ -242,17 +243,25 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp update_types_file(igniter, path, module) do
-      Igniter.update_elixir_file(igniter, path, fn zipper ->
-        Zipper.traverse(zipper, &update_types_definition(&1, module))
+      # Formatting the whole call would also remove brackets from trailing keyword options.
+      Igniter.update_file(igniter, path, fn source ->
+        patches =
+          source
+          |> Rewrite.Source.get(:quoted)
+          |> Zipper.zip()
+          |> Common.find_all(&types_definition?(&1, module))
+          |> Enum.flat_map(&extension_patches/1)
+
+        Rewrite.Source.update(source, :content, &Sourceror.patch_string(&1, patches))
       end)
     end
 
-    defp update_types_definition(call, module) do
-      if types_definition?(call, module) do
-        {:ok, call} = Function.update_nth_argument(call, 1, &prepend_age_extension/1)
-        call
+    defp extension_patches(call) do
+      with {:ok, extensions} <- Function.move_to_nth_argument(call, 1),
+           false <- age_extension?(extensions) do
+        [prepend_age_extension(extensions)]
       else
-        call
+        _ -> []
       end
     end
 
@@ -271,19 +280,37 @@ if Code.ensure_loaded?(Igniter) do
 
     defp prepend_age_extension(zipper) do
       cond do
-        age_extension?(zipper) ->
-          {:ok, zipper}
-
         CodeList.list?(zipper) ->
-          CodeList.prepend_to_list(zipper, quote(do: AshAge.Postgrex.AgtypeExtension))
+          prepend_to_extension_list(zipper)
+
+        Function.function_call?(zipper, :++, 2) ->
+          {:ok, left} = Function.move_to_nth_argument(zipper, 0)
+          prepend_age_extension(left)
 
         true ->
-          code =
-            quote do
-              [AshAge.Postgrex.AgtypeExtension] ++ unquote(Zipper.node(zipper))
-            end
+          range = Sourceror.get_range(Zipper.node(zipper))
+          Patch.new(range, &"[#{inspect(@age_extension)}] ++ (#{&1})")
+      end
+    end
 
-          {:ok, Common.replace_code(zipper, code)}
+    defp prepend_to_extension_list(zipper) do
+      %{start: list_start} = Sourceror.get_range(Zipper.node(zipper))
+      extension = inspect(@age_extension)
+
+      case zipper |> Common.maybe_move_to_single_child_block() |> Zipper.down() do
+        nil ->
+          after_open = Keyword.update!(list_start, :column, &(&1 + 1))
+          Patch.new(%{start: after_open, end: after_open}, extension)
+
+        item ->
+          %{start: start} = Sourceror.get_range(Zipper.node(item), include_comments: true)
+
+          separator =
+            if start[:line] == list_start[:line],
+              do: ", ",
+              else: ",\n" <> String.duplicate(" ", start[:column] - 1)
+
+          Patch.new(%{start: start, end: start}, extension <> separator)
       end
     end
 
