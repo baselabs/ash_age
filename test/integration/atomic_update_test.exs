@@ -417,7 +417,10 @@ defmodule AshAge.Integration.AtomicUpdateTest do
           end)
 
         assert [lock, check] =
-                 Enum.filter(statements, &String.contains?(&1, ["LOCK TABLE", "ag_catalog.cypher"]))
+                 Enum.filter(
+                   statements,
+                   &String.contains?(&1, ["LOCK TABLE", "ag_catalog.cypher"])
+                 )
 
         assert lock =~ "IN SHARE ROW EXCLUSIVE MODE"
         assert check =~ "count(n) AS cnt"

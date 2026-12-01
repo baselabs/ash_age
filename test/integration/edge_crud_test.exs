@@ -292,7 +292,9 @@ defmodule AshAge.Integration.EdgeCrudTest do
         friend = Ash.create!(Person, %{name: "friend"})
 
         person =
-          Ash.create!(Person, %{name: "person", friend_id: friend.id}, action: :create_with_friend)
+          Ash.create!(Person, %{name: "person", friend_id: friend.id},
+            action: :create_with_friend
+          )
 
         assert %{id: id} = Ash.update!(person, %{}, action: :remove_friend)
         assert id == person.id
