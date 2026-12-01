@@ -234,6 +234,8 @@ age do
 end
 ```
 
+Declare an Ash relationship named `:related_to` pointing to `MyApp.RelatedEntity`.
+
 Create and destroy edges via changes:
 
 ```elixir

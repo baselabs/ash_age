@@ -223,16 +223,10 @@ defmodule AshAge.Integration.TelemetryTest do
         argument(:friend_id, :uuid, allow_nil?: false)
         change({AshAge.Changes.DestroyEdge, edge: :friend, to: :friend_id})
       end
-
-      update :bad_edge do
-        require_atomic?(false)
-        argument(:friend_id, :uuid, allow_nil?: false)
-        change({AshAge.Changes.CreateEdge, edge: :nonexistent, to: :friend_id})
-      end
     end
   end
 
-  test "create_edge/destroy_edge emit value-free spans; a bad edge emits :exception" do
+  test "edge creation and removal emit value-free spans for success and failure" do
     with_graph(
       "itest_tel_edge",
       fn ->
@@ -257,19 +251,14 @@ defmodule AshAge.Integration.TelemetryTest do
         assert d_meta.result == :ok and d_meta.destination_count == 1
         assert_value_free(d_meta)
 
-        # A config-error raise (undeclared edge) inside the span surfaces
-        # :exception before the raise propagates. `EdgeCypher.fetch_edge!/2`
-        # raises an ArgumentError; Ash wraps an after_action-hook raise in an
-        # Ash.Error.Unknown, so the top-level match is on the wrapped error --
-        # the value-free :exception event (kind: :error) is what this asserts.
-        attach([:create_edge])
+        assert {:error, _} =
+                 a
+                 |> Ash.Changeset.for_update(:add_friend, %{friend_id: Ash.UUID.generate()})
+                 |> Ash.update()
 
-        assert_raise Ash.Error.Unknown, fn ->
-          a |> Ash.Changeset.for_update(:bad_edge, %{friend_id: b.id}) |> Ash.update()
-        end
-
-        assert_received {:tel, [:ash_age, :create_edge, :exception], _, ex_meta}
-        assert ex_meta.kind == :error
+        assert_received {:tel, [:ash_age, :create_edge, :stop], _, error_meta}
+        assert error_meta.result == :error and error_meta.destination_count == 1
+        assert_value_free(error_meta)
       end,
       vlabels: ["Person"],
       elabels: ["FRIEND"]

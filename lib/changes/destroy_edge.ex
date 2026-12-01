@@ -26,6 +26,20 @@ defmodule AshAge.Changes.DestroyEdge do
   alias AshAge.Migration
   alias AshAge.Telemetry
 
+  defmodule Options do
+    @moduledoc false
+    use Spark.Options.Validator,
+      schema: [edge: [type: :atom, required: true], to: [type: :atom, required: true]]
+  end
+
+  @impl true
+  def init(opts) do
+    case Options.validate(opts) do
+      {:ok, options} -> {:ok, Options.to_options(options)}
+      {:error, error} -> {:error, Exception.message(error)}
+    end
+  end
+
   @impl true
   def change(changeset, opts, _context) do
     Ash.Changeset.after_action(changeset, fn changeset, record ->
@@ -39,8 +53,8 @@ defmodule AshAge.Changes.DestroyEdge do
     start = %{resource: resource, multitenancy: Ash.Resource.Info.multitenancy_strategy(resource)}
 
     Telemetry.span(:destroy_edge, start, fn ->
-      edge = EdgeCypher.fetch_edge!(resource, Keyword.fetch!(opts, :edge))
-      dest_ids = List.wrap(Ash.Changeset.get_argument(changeset, Keyword.fetch!(opts, :to)))
+      edge = EdgeCypher.edge(resource, opts[:edge])
+      dest_ids = List.wrap(Ash.Changeset.get_argument(changeset, opts[:to]))
 
       result = destroy_with_targets(changeset, record, resource, edge, dest_ids)
 
@@ -92,7 +106,7 @@ defmodule AshAge.Changes.DestroyEdge do
     src_label = EdgeCypher.validated_label(resource)
     dest_label = EdgeCypher.validated_label(edge.destination)
     edge_label = Migration.validate_identifier!(edge.label)
-    dest_pk = EdgeCypher.destination_pk!(edge.destination)
+    dest_pk = EdgeCypher.destination_pk(edge.destination)
 
     # PRECONDITION: dest_id is already serialized to the stored wire form
     # (EdgeCypher.serialize_destination_ids/2, hoisted out of the per-dest loop).

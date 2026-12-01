@@ -146,7 +146,7 @@ defmodule AshAge.DataLayer do
           destination: [
             type: :atom,
             required: true,
-            doc: "Destination resource module"
+            doc: "Destination of the named Ash relationship, with a single-attribute primary key"
           ],
           properties: [
             type: {:list, :atom},

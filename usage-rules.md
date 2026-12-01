@@ -521,6 +521,8 @@ age do
 end
 ```
 
+Declare an Ash relationship named `:author` pointing to `MyApp.Author`.
+
 **Creating edges:** Use the `AshAge.Changes.CreateEdge` change on an action:
 
 ```elixir
@@ -532,7 +534,7 @@ actions do
 end
 ```
 
-`to:` names an action argument holding the destination primary key (or a list of keys for multiple edges). `to:` is optional — a nil/empty value writes no edge. Edge property values come from **same-named action arguments**; each property MUST have a declared argument whose type governs serialization (binary → `$age64$`-tagged base64, DateTime/Date → ISO8601). Unset (nil) property arguments are omitted — sparse storage, matching single-create vertex semantics.
+`to:` names an action argument holding the destination primary key (or a list of keys for multiple edges). A nil or empty value for the named argument writes no edge. Edge property values come from **same-named action arguments**; each property MUST have a declared argument whose type governs serialization (binary → `$age64$`-tagged base64, DateTime/Date → ISO8601). Unset (nil) property arguments are omitted — sparse storage, matching single-create vertex semantics.
 
 **Destroying edges:** Use `AshAge.Changes.DestroyEdge` symmetrically:
 

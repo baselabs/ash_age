@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Diagnose invalid edge declarations and edge change options at the resource declaration.
+
 - Load same-resource aggregates on records using the aggregate's own filter and tenant scope.
 - Apply sort, offset, and limit to the rows used by direct aggregates.
 - Honor aggregate result types and defaults, resolve fieldless distinct counts by primary key,

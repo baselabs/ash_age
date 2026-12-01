@@ -20,32 +20,23 @@ defmodule AshAge.Changes.EdgeCypher do
   alias AshAge.Type.Cast
 
   @doc false
-  # Resolves the named edge on the resource, raising if it isn't declared.
-  def fetch_edge!(resource, name) do
-    case Enum.find(Info.edges(resource), &(&1.name == name)) do
-      %AshAge.Edge{} = edge -> edge
-      nil -> raise ArgumentError, "no `edge #{inspect(name)}` declared on #{inspect(resource)}"
-    end
-  end
+  def edge(resource, name), do: Enum.find(Info.edges(resource), &(&1.name == name))
 
   @doc false
   # The resource's AGE vertex label, validated as an AGE identifier.
   def validated_label(resource), do: resource |> Info.label() |> Migration.validate_identifier!()
 
   @doc false
-  # The destination's single-attribute primary key name, validated. Edge
-  # destinations must have a single-attribute PK.
-  def destination_pk!(resource) do
-    case Ash.Resource.Info.primary_key(resource) do
-      [single] -> Info.property(resource, single)
-      _ -> raise ArgumentError, "edge destinations must have a single-attribute primary key"
-    end
+  # The edge declaration requires a destination with one stored key attribute.
+  def destination_pk(resource) do
+    [attribute] = ResourceInfo.primary_key(resource)
+    Info.property(resource, attribute)
   end
 
   @doc false
   # Use the destination PK type for matching, regardless of the action argument type.
   def serialize_destination_ids(destination, dest_ids) do
-    [dest_pk_attr] = Ash.Resource.Info.primary_key(destination)
+    [dest_pk_attr] = ResourceInfo.primary_key(destination)
     spec = Map.get(Info.attribute_types(destination), dest_pk_attr)
     Enum.map(dest_ids, &Cast.serialize_value(&1, spec))
   end
@@ -59,7 +50,7 @@ defmodule AshAge.Changes.EdgeCypher do
     types = Info.attribute_types(resource)
 
     resource
-    |> Ash.Resource.Info.primary_key()
+    |> ResourceInfo.primary_key()
     |> Map.new(fn f ->
       {Info.property(resource, f), Cast.serialize_value(Map.get(record, f), Map.get(types, f))}
     end)

@@ -144,6 +144,10 @@ defmodule AshAge.Integration.EdgeTenancyTest do
       uuid_primary_key(:id)
     end
 
+    relationships do
+      has_many(:link, AttrNode, destination_attribute: :id)
+    end
+
     actions do
       defaults([:read, :create])
 

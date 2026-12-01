@@ -155,6 +155,8 @@ defmodule GettingStarted.Person do
   end
 
   relationships do
+    has_many(:friend, __MODULE__, destination_attribute: :id)
+
     has_many :friends_of, __MODULE__ do
       manual(
         {AshAge.ManualRelationships.Traverse,

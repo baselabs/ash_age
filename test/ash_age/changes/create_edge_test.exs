@@ -170,8 +170,6 @@ defmodule AshAge.Changes.CreateEdgeTest do
         repo(AshAge.TestRepo)
         sensitive([:ssn])
 
-        # Declared so run/3's fetch_edge! resolves; destination is the
-        # NON-sensitive Tagged (see @sens_edge note below).
         edge :rel do
           label(:REL)
           destination(Tagged)
@@ -182,6 +180,10 @@ defmodule AshAge.Changes.CreateEdgeTest do
       attributes do
         uuid_primary_key(:id)
         attribute(:ssn, :binary, public?: true)
+      end
+
+      relationships do
+        has_many(:rel, Tagged, source_attribute: :id, destination_attribute: :id)
       end
 
       actions do

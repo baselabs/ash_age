@@ -39,6 +39,20 @@ defmodule AshAge.Changes.CreateEdge do
   alias AshAge.Telemetry
   alias AshAge.Type.Cast
 
+  defmodule Options do
+    @moduledoc false
+    use Spark.Options.Validator,
+      schema: [edge: [type: :atom, required: true], to: [type: :atom, required: true]]
+  end
+
+  @impl true
+  def init(opts) do
+    case Options.validate(opts) do
+      {:ok, options} -> {:ok, Options.to_options(options)}
+      {:error, error} -> {:error, Exception.message(error)}
+    end
+  end
+
   @impl true
   def change(changeset, opts, _context) do
     Ash.Changeset.after_action(changeset, fn changeset, record ->
@@ -52,7 +66,7 @@ defmodule AshAge.Changes.CreateEdge do
     start = %{resource: resource, multitenancy: Ash.Resource.Info.multitenancy_strategy(resource)}
 
     Telemetry.span(:create_edge, start, fn ->
-      edge = EdgeCypher.fetch_edge!(resource, Keyword.fetch!(opts, :edge))
+      edge = EdgeCypher.edge(resource, opts[:edge])
       dest_ids = destination_ids(changeset, opts)
 
       {result, properties?} =
@@ -137,7 +151,7 @@ defmodule AshAge.Changes.CreateEdge do
     src_label = EdgeCypher.validated_label(resource)
     dest_label = EdgeCypher.validated_label(edge.destination)
     edge_label = Migration.validate_identifier!(edge.label)
-    dest_pk = EdgeCypher.destination_pk!(edge.destination)
+    dest_pk = EdgeCypher.destination_pk(edge.destination)
 
     # PRECONDITION: dest_id is already serialized to the stored wire form
     # (EdgeCypher.serialize_destination_ids/2, hoisted out of the per-dest loop).
@@ -175,7 +189,7 @@ defmodule AshAge.Changes.CreateEdge do
   # edges, and a nil/unsupplied argument -> `[]` (no edge written, the action
   # still succeeds -- the edge is optional).
   def destination_ids(changeset, opts) do
-    List.wrap(Ash.Changeset.get_argument(changeset, Keyword.fetch!(opts, :to)))
+    List.wrap(Ash.Changeset.get_argument(changeset, opts[:to]))
   end
 
   @doc false

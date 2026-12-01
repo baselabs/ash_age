@@ -27,6 +27,10 @@ defmodule AshAge.Changes.DestroyEdgeTest do
     attributes do
       uuid_primary_key(:id)
     end
+
+    relationships do
+      has_many(:rel, __MODULE__, destination_attribute: :id)
+    end
   end
 
   @edge %Edge{name: :rel, label: :RELATES, direction: :outgoing, destination: Src, properties: []}
