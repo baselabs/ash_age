@@ -167,13 +167,9 @@ defmodule AshAge.Query do
   end
 
   @doc """
-  Pre-write duplicate-PK check: groups the WHERE-matched set by primary key and
-  returns one row iff any PK matches 2+ vertices. AGE enforces no PK uniqueness,
-  so a bulk SET could write multiple physical rows for one input PK — this is run
-  BEFORE the SET so the anomaly fails closed without writing (works under any
-  transaction mode, and keys on the SOURCE PK so a SET that rewrites the PK can't
-  evade it). Verified AGE 1.6.0 form (aliased grouping keys + WITH...WHERE).
-  Returns `{cypher, params}`; a non-empty result means a duplicate exists.
+  Checks for duplicate primary keys on a label that has not installed its
+  unique index. Groups the selected vertices by their original primary key
+  before SET and returns a row when more than one vertex has that key.
   """
   @spec duplicate_pk_cypher(t(), atom() | String.t(), [atom()]) :: {String.t(), map()}
   def duplicate_pk_cypher(query, label, pk_fields) do

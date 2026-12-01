@@ -35,8 +35,8 @@ end
 ## Capabilities
 
 Supports `:read`, `:create`, `:update`, `:destroy`, `:destroy_query`,
-`:bulk_create`, single and bulk `:upsert` (MATCH-then-CREATE/SET under a
-PostgreSQL label lock), `:filter`
+`:bulk_create`, single and bulk `:upsert` (with PostgreSQL unique indexes),
+`:filter`
 (eq/not_eq/gt/lt/gte/lte/in/is_nil, boolean and nested expressions, and the
 case-sensitive string predicates contains/string_starts_with/
 string_ends_with over plain `:string` attributes), aggregates

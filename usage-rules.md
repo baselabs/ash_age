@@ -75,16 +75,25 @@ and condition. A skipped conflict can return the stored record with
 another tenant while Ash's tenant filter still controls updates and returned
 records.
 
-PostgreSQL holds the vertex label's write lock for the transaction so concurrent
-upserts see the previous committed write before matching. Bulk updates use the
-same lock for the duplicate-key check and the update. These operations require
-`READ COMMITTED` visibility (the PostgreSQL default) and a role allowed to lock
-the label in `SHARE ROW EXCLUSIVE` mode. Under active row-level security, upsert
-requires an identity scoped by the tenant attribute so the conflict lookup can
-see every candidate.
+PostgreSQL unique indexes enforce stored primary keys and declared identities.
+For attribute multitenancy the identity includes the tenant attribute unless
+`all_tenants?: true`. For context multitenancy each graph has its own indexes.
+A duplicate plain create returns Ash's identity validation error. Concurrent
+upserts use the unique index to arbitrate inserts and lock only an existing
+conflict row. PostgreSQL can report SQLSTATE `40001` when a concurrent write is
+newer than the transaction's snapshot.
 
-The lock arbitrates upserts. Separate creates and direct Cypher writes still
-need a PostgreSQL unique index if they must enforce identity uniqueness.
+Generate and run an identity migration for existing resource labels:
+
+```sh
+mix ash_age.gen.migration enforce_age_identities --resource MyApp.Entity
+mix ecto.migrate
+```
+
+For a context-multitenant resource, supply one `--graph` for every existing
+graph as resolved by `AshAge.tenant_graph/2`. Resolve duplicate keys before
+applying the migration. `nils_distinct?: false` requires PostgreSQL 15 or later.
+
 Use [ash_onetime](https://hex.pm/packages/ash_onetime) to admit a request once
 and replay its stored response. See the
 [idempotent upserts guide](documentation/idempotent-upserts.md).
@@ -303,7 +312,7 @@ end
 
   ```elixir
   graph = AshAge.tenant_graph(MyApp.Doc, tenant)
-  AshAge.Migration.provision_tenant(MyApp.Repo, graph, vlabels: ["Doc"], elabels: ["LINKS"])
+  AshAge.Migration.provision_tenant(MyApp.Repo, graph, resources: [MyApp.Doc], elabels: ["LINKS"])
   ```
 
   `provision_tenant/3` is idempotent and works at runtime (tenant onboarding) or
@@ -407,15 +416,15 @@ end
 
 **SEVERELY BUGGY (NEVER USE):**
 - MERGE command (exponential performance, duplicates, missing ON CREATE/MATCH SET)
-  - Use CREATE + SET pattern instead
-  - For idempotency: MATCH first, then CREATE if not found
+  - Bind values inside the CREATE property map
+  - For upserts, recover from a conflicting insert through the unique index
 
 **AGE 1.6.0 Cypher notes** (verified against the pinned `release_PG16_1.6.0` build):
 - `collect()` and `count()` aggregates are supported.
 - `OPTIONAL MATCH` is supported, including the multi-pattern form
   (`OPTIONAL MATCH (a:P), (b:P)`).
-- `CREATE (n:Label $props)` is NOT supported; set properties with
-  `CREATE (n:Label) SET n.key = $val`.
+- Bind individual properties with `` CREATE (n:Label {`key`: $val}) ``. AGE rejects
+  a single parameter in place of the whole property map.
 - `datetime()` is NOT supported (`function datetime does not exist`); `timestamp()`
   works and returns epoch milliseconds. Do date/datetime handling application-side —
   ash_age serializes `%Date{}`/`%DateTime{}`/`%NaiveDateTime{}` to ISO8601 on write
@@ -443,7 +452,7 @@ defmodule MyApp.Repo.Migrations.CreateAgeGraph do
 
   def up do
     create_age_graph("my_graph")
-    create_vertex_label("my_graph", "Entity")
+    create_vertex_label("my_graph", MyApp.Entity)
     create_vertex_index("my_graph", "Entity", "tenant_id")
   end
 
@@ -636,9 +645,9 @@ AshAge.cypher(MyApp.Repo, "my_graph",
 
 ## Bulk Create
 
-`can?(:bulk_create)` is `true`. `Ash.bulk_create` emits a single `UNWIND $rows AS row CREATE (n:Label) SET n.key = row.key … RETURN n` per key-set group.
+`can?(:bulk_create)` is `true`. `Ash.bulk_create` emits a single `UNWIND $rows AS row CREATE (n:Label {key: row.key}) RETURN n` per key-set group.
 
-**Key-set grouping:** Rows are grouped by their attribute key-set — a row with an optional attribute missing is NOT null-filled to match other rows. Each group's `UNWIND` emits SET clauses for exactly that group's keys, preserving single-create's sparse stored shape.
+**Key-set grouping:** Rows are grouped by their attribute key-set — a row with an optional attribute missing is NOT null-filled to match other rows. Each group's `UNWIND` builds a property map from that group's keys, preserving single-create's sparse stored shape.
 
 **Ordering:** With `return_records?: true`, records are returned in the order they were input, paired back to their changesets via `bulk_create_index`.
 
@@ -694,7 +703,7 @@ Attach a handler the usual way:
 ## Supported Capabilities
 
 - CRUD: `:read`, `:create`, `:update`, `:destroy`, `:destroy_query` (single-statement bulk destroy by query)
-- Upsert: single or bulk MATCH-then-CREATE/SET under a PostgreSQL label lock
+- Upsert: single or bulk MATCH-then-CREATE/SET with PostgreSQL unique indexes
 - Atomic updates: `Ash.Expr` → Cypher via `update_query/4` (single-record + query/bulk) and `update_many/3` (distinct-changes batches); unsupported nodes fail closed
 - Multitenancy: `:attribute` (single graph, tenant-filtered) and `:context` (graph-per-tenant); `changeset.filter` scoping honored on update/destroy; DB-enforced RLS read-backstop via `rls_guc`
 - Primary keys: single-attribute (`:id` or any attribute name) and composite

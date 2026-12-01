@@ -33,7 +33,7 @@ database to deploy or operate.
 
 | Area | What you get |
 |------|--------------|
-| **CRUD & bulk** | Resources as labeled vertices; `Ash.bulk_create` via `UNWIND`; bulk destroy by query (`destroy_query`); single and bulk upserts under a PostgreSQL label lock; single and composite primary keys |
+| **CRUD & bulk** | Resources as labeled vertices; `Ash.bulk_create` via `UNWIND`; bulk destroy by query (`destroy_query`); single and bulk upserts with PostgreSQL unique indexes; single and composite primary keys |
 | **Aggregates** | `count` / `sum` / `avg` / `min` / `max` / `exists` over the resource's own records, with sub-filters |
 | **Atomic updates** | `Ash.Expr` atomics translate to Cypher — `Ash.update`/`bulk_update` via `update_query`, `Ash.update_many` (distinct changes per record) via `update_many` |
 | **Edges** | Create/destroy graph edges from actions, edge properties, incoming / outgoing / undirected |
@@ -137,7 +137,7 @@ defmodule MyApp.Repo.Migrations.CreateAgeGraph do
 
   def up do
     create_age_graph("my_graph")
-    create_vertex_label("my_graph", "Entity")
+    create_vertex_label("my_graph", MyApp.MyEntity)
   end
 
   def down do
@@ -172,6 +172,8 @@ defmodule MyApp.MyEntity do
   end
 end
 ```
+
+Run `mix ecto.migrate` after defining the resource.
 
 ### Atomic Updates
 
@@ -333,7 +335,7 @@ attribute :org_id end` (don't list the attribute in `age do skip` or an action's
 
 ```elixir
 graph = AshAge.tenant_graph(MyApp.Entity, tenant)
-AshAge.Migration.provision_tenant(MyApp.Repo, graph, vlabels: ["Entity"])
+AshAge.Migration.provision_tenant(MyApp.Repo, graph, resources: [MyApp.Entity])
 ```
 
 Tenant/policy filters are enforced on `update`/`destroy` (not just reads). See
@@ -396,7 +398,7 @@ metadata catalog.
 ## Mix Tasks
 
 - **`mix ash_age.install`**: Write the setup wiring with Igniter, or print step-by-step instructions without it
-- **`mix ash_age.gen.migration NAME`**: Generate a timestamped AGE migration
+- **`mix ash_age.gen.migration NAME`**: Generate a timestamped AGE migration. Pass `--resource MyApp.Entity` to include identity indexes.
 - **`mix ash_age.verify`**: Verify AGE extension, search_path, and graph existence
 
 ## Development

@@ -117,47 +117,6 @@ container's `postgres` role is one).
 Ecto.Adapters.SQL.query!(GettingStarted.Repo, "CREATE EXTENSION IF NOT EXISTS age", [])
 ```
 
-## Provision the graph with a migration
-
-In a real app this migration lives in `priv/repo/migrations/` (generate one with
-`mix ash_age.gen.migration`). Here we define and run it inline. It is idempotent —
-`Ecto.Migrator` records the version, so re-running this cell is a no-op.
-
-```elixir
-defmodule GettingStarted.Migrations.CreateGraph do
-  use Ecto.Migration
-  import AshAge.Migration
-
-  def up do
-    create_age_graph("getting_started")
-    create_vertex_label("getting_started", "Person")
-    create_edge_label("getting_started", "FRIEND")
-  end
-
-  def down, do: drop_age_graph("getting_started")
-end
-
-# Tear down first so the notebook re-runs cleanly against a persistent DB.
-# `up` alone is a no-op once the version is recorded, but the demo cells below
-# create Alice/Bob unconditionally — without a reset the seed data accumulates
-# and the single-element matches (e.g. `[only_alice]`) fail on the second run.
-# `down` returns `:already_down` on a pristine DB, so CI's fresh container is
-# unaffected.
-Ecto.Migrator.down(
-  GettingStarted.Repo,
-  20_260_703_000_001,
-  GettingStarted.Migrations.CreateGraph,
-  all: true
-)
-
-Ecto.Migrator.up(
-  GettingStarted.Repo,
-  20_260_703_000_001,
-  GettingStarted.Migrations.CreateGraph,
-  all: true
-)
-```
-
 ## Define a resource
 
 A `Person` is a `:Person` vertex. The `:friend` edge is a `:FRIEND` graph edge to
@@ -221,6 +180,47 @@ defmodule GettingStarted.Person do
 end
 ```
 
+## Provision the graph with a migration
+
+In a real app this migration lives in `priv/repo/migrations/` (generate one with
+`mix ash_age.gen.migration`). Here we define and run it inline. It is idempotent —
+`Ecto.Migrator` records the version, so re-running this cell is a no-op.
+
+```elixir
+defmodule GettingStarted.Migrations.CreateGraph do
+  use Ecto.Migration
+  import AshAge.Migration
+
+  def up do
+    create_age_graph("getting_started")
+    create_vertex_label("getting_started", GettingStarted.Person)
+    create_edge_label("getting_started", "FRIEND")
+  end
+
+  def down, do: drop_age_graph("getting_started")
+end
+
+# Tear down first so the notebook re-runs cleanly against a persistent DB.
+# `up` alone is a no-op once the version is recorded, but the demo cells below
+# create Alice/Bob unconditionally — without a reset the seed data accumulates
+# and the single-element matches (e.g. `[only_alice]`) fail on the second run.
+# `down` returns `:already_down` on a pristine DB, so CI's fresh container is
+# unaffected.
+Ecto.Migrator.down(
+  GettingStarted.Repo,
+  20_260_703_000_001,
+  GettingStarted.Migrations.CreateGraph,
+  all: true
+)
+
+Ecto.Migrator.up(
+  GettingStarted.Repo,
+  20_260_703_000_001,
+  GettingStarted.Migrations.CreateGraph,
+  all: true
+)
+```
+
 ## Create and read
 
 `require Ash.Query` brings the `filter` macro into scope.
@@ -271,36 +271,6 @@ above.
 > role and is out of scope for this guide — see `usage-rules.md`.
 
 ```elixir
-defmodule GettingStarted.Migrations.CreateTenantGraph do
-  use Ecto.Migration
-  import AshAge.Migration
-
-  def up do
-    create_age_graph("getting_started_tenants")
-    create_vertex_label("getting_started_tenants", "Note")
-  end
-
-  def down, do: drop_age_graph("getting_started_tenants")
-end
-
-# Tear down first so the tenant-graph demo re-runs cleanly against a persistent
-# DB (same rationale as the `getting_started` migration above).
-Ecto.Migrator.down(
-  GettingStarted.Repo,
-  20_260_703_000_002,
-  GettingStarted.Migrations.CreateTenantGraph,
-  all: true
-)
-
-Ecto.Migrator.up(
-  GettingStarted.Repo,
-  20_260_703_000_002,
-  GettingStarted.Migrations.CreateTenantGraph,
-  all: true
-)
-```
-
-```elixir
 defmodule GettingStarted.Note do
   use Ash.Resource,
     domain: GettingStarted.Domain,
@@ -332,6 +302,36 @@ defmodule GettingStarted.Note do
     end
   end
 end
+```
+
+```elixir
+defmodule GettingStarted.Migrations.CreateTenantGraph do
+  use Ecto.Migration
+  import AshAge.Migration
+
+  def up do
+    create_age_graph("getting_started_tenants")
+    create_vertex_label("getting_started_tenants", GettingStarted.Note)
+  end
+
+  def down, do: drop_age_graph("getting_started_tenants")
+end
+
+# Tear down first so the tenant-graph demo re-runs cleanly against a persistent
+# DB (same rationale as the `getting_started` migration above).
+Ecto.Migrator.down(
+  GettingStarted.Repo,
+  20_260_703_000_002,
+  GettingStarted.Migrations.CreateTenantGraph,
+  all: true
+)
+
+Ecto.Migrator.up(
+  GettingStarted.Repo,
+  20_260_703_000_002,
+  GettingStarted.Migrations.CreateTenantGraph,
+  all: true
+)
 ```
 
 ```elixir

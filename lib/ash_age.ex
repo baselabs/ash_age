@@ -42,7 +42,7 @@ defmodule AshAge do
 
         def up do
           create_age_graph("my_graph")
-          create_vertex_label("my_graph", "Entity")
+          create_vertex_label("my_graph", MyApp.Entity)
         end
 
         def down do

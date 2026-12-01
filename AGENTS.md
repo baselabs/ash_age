@@ -18,8 +18,8 @@ ALL dynamic values must go through `AshAge.Cypher.Parameterized.build/3` or `Ash
 **2. NEVER use AGE MERGE command**
 
 MERGE has catastrophic performance bugs. Always use:
-- For creates: `CREATE (n:Label) SET n.key = $val`
-- For idempotent creates / upserts: the two-statement existence-MATCH-then-CREATE/SET path (`do_upsert`)
+- For creates: bind individual properties in the CREATE property map so the first insert satisfies identity indexes.
+- For upserts: MATCH, then CREATE or SET. Recover from a concurrent insert through the identity index.
 
 **3. ALWAYS validate identifiers — and backtick-quote every property ref**
 

@@ -5,6 +5,8 @@ defmodule AshAge.Integration.MultitenancyContextTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
+  alias Ash.Error.Changes.InvalidAttribute
+  alias AshAge.Migration
   alias Ecto.Adapters.SQL
 
   defmodule Doc do
@@ -26,6 +28,10 @@ defmodule AshAge.Integration.MultitenancyContextTest do
     attributes do
       uuid_primary_key(:id)
       attribute(:title, :string, public?: true)
+    end
+
+    identities do
+      identity(:title, [:title])
     end
 
     actions do
@@ -68,9 +74,9 @@ defmodule AshAge.Integration.MultitenancyContextTest do
 
     SQL.Sandbox.unboxed_run(AshAge.TestRepo, fn ->
       # provision_tenant is idempotent — safe to call, and we call twice to prove it.
-      :ok = AshAge.Migration.provision_tenant(AshAge.TestRepo, graph_a, vlabels: ["Doc"])
-      :ok = AshAge.Migration.provision_tenant(AshAge.TestRepo, graph_a, vlabels: ["Doc"])
-      :ok = AshAge.Migration.provision_tenant(AshAge.TestRepo, graph_b, vlabels: ["Doc"])
+      :ok = Migration.provision_tenant(TestRepo, graph_a, resources: [Doc])
+      :ok = Migration.provision_tenant(TestRepo, graph_a, resources: [Doc])
+      :ok = Migration.provision_tenant(TestRepo, graph_b, resources: [Doc])
     end)
 
     :ok
@@ -99,5 +105,18 @@ defmodule AshAge.Integration.MultitenancyContextTest do
     :ok = a2 |> Ash.Changeset.for_destroy(:destroy, %{}, tenant: @tenant_a) |> Ash.destroy()
     assert {:ok, []} = Doc |> Ash.Query.for_read(:read) |> Ash.read(tenant: @tenant_a)
     assert {:ok, [_]} = Doc |> Ash.Query.for_read(:read) |> Ash.read(tenant: @tenant_b)
+  end
+
+  test "each provisioned graph enforces the resource identity independently" do
+    SQL.Sandbox.unboxed_run(TestRepo, fn ->
+      for tenant <- [@tenant_a, @tenant_b] do
+        assert {:ok, _record} = Ash.create(Doc, %{title: "shared title"}, tenant: tenant)
+
+        assert {:error, %Ash.Error.Invalid{errors: errors}} =
+                 Ash.create(Doc, %{title: "shared title"}, tenant: tenant)
+
+        assert Enum.any?(errors, &match?(%InvalidAttribute{field: :title}, &1))
+      end
+    end)
   end
 end

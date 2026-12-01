@@ -35,8 +35,8 @@ defmodule AshAge.DataLayer do
   ## Capabilities
 
   Supports `:read`, `:create`, `:update`, `:destroy`, `:destroy_query`,
-  `:bulk_create`, single and bulk `:upsert` (MATCH-then-CREATE/SET under a
-  PostgreSQL label lock), `:filter`
+  `:bulk_create`, single and bulk `:upsert` (with PostgreSQL unique indexes),
+  `:filter`
   (eq/not_eq/gt/lt/gte/lte/in/is_nil, boolean and nested expressions, and the
   case-sensitive string predicates contains/string_starts_with/
   string_ends_with over plain `:string` attributes), aggregates
@@ -166,11 +166,12 @@ defmodule AshAge.DataLayer do
   alias Ash.Error.Invalid.TenantRequired
   alias Ash.Error.Query.InvalidFilterValue
   alias Ash.Error.Unknown.UnknownError
-  alias Ash.Resource.Attribute
   alias AshAge.Cypher.Expr
   alias AshAge.Cypher.Parameterized
   alias AshAge.DataLayer.Info
   alias AshAge.Errors.{CreateFailed, QueryFailed, UnsupportedFilter, UpdateFailed}
+  alias AshAge.Identity
+  alias AshAge.Migration
   alias AshAge.Query.Filter
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
@@ -525,19 +526,29 @@ defmodule AshAge.DataLayer do
   end
 
   defp create_cypher(label, props) do
-    # AGE does NOT support CREATE (n:Label $props) — properties as a parameter
-    # map in CREATE is not supported. Must use CREATE + SET pattern instead.
-    set_clauses = set_clauses(props)
-
-    if set_clauses == "" do
-      "CREATE (n:#{label}) RETURN n"
-    else
-      "CREATE (n:#{label}) SET #{set_clauses} RETURN n"
-    end
+    create = vertex_pattern(label, Map.keys(props), &"$#{&1}")
+    "CREATE #{create} RETURN n"
   end
 
-  defp execute_vertex_create(resource, repo, sql, bindings) do
-    case execute_query(repo, sql, bindings, :write) do
+  # Include properties in the initial insertion. A blank vertex could violate
+  # a unique index before its properties were set.
+  defp vertex_pattern(label, [], _expression), do: "(n:#{label})"
+
+  defp vertex_pattern(label, keys, expression) do
+    properties =
+      Enum.map_join(keys, ", ", fn key ->
+        key = Migration.validate_identifier!(key)
+        "`#{key}`: #{expression.(key)}"
+      end)
+
+    "(n:#{label} {#{properties}})"
+  end
+
+  defp execute_vertex_create(resource, repo, sql, bindings, arbiter \\ nil) do
+    kind = if arbiter, do: {:upsert, resource, arbiter}, else: {:write, resource}
+    opts = if arbiter, do: [mode: :savepoint], else: []
+
+    case execute_query(repo, sql, bindings, kind, opts) do
       {:ok, %{rows: [[_]] = rows}} ->
         {:ok, hd(decode_records(resource, rows))}
 
@@ -726,7 +737,7 @@ defmodule AshAge.DataLayer do
       decode_update_result(
         resource,
         redacted_filter(pk),
-        execute_query(Info.repo(resource), sql, bindings, :write)
+        execute_query(Info.repo(resource), sql, bindings, {:write, resource})
       )
     end
   end
@@ -867,8 +878,8 @@ defmodule AshAge.DataLayer do
 
     with {:ok, graph} <- write_graph(resource, changeset),
          {:ok, prepared} <- prepare_upsert(resource, graph, label, entry, opts) do
-      with_vertex_write_lock(repo, graph, label, fn rls_active? ->
-        run_upsert(repo, resource, changeset, prepared, rls_active?)
+      in_write_transaction(repo, fn ->
+        run_upsert(repo, resource, changeset, prepared, 3)
       end)
     else
       {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
@@ -878,12 +889,13 @@ defmodule AshAge.DataLayer do
 
   defp prepare_upsert(resource, graph, label, {changeset, props}, opts) do
     identity = opts[:identity]
-    keys = opts[:upsert_keys] || Ash.Resource.Info.primary_key(resource)
+    keys = if identity, do: Identity.keys(resource, identity), else: opts[:upsert_keys]
+    keys = keys || Identity.keys(resource, nil)
     opts = Map.put(opts, :upsert_keys, keys)
     query = %AshAge.Query{resource: resource, graph: graph, label: label, params: props}
 
     with :ok <- validate_upsert(resource, changeset, keys),
-         {:ok, identity_filter} <- upsert_identity_filter(resource, identity),
+         {:ok, identity_filter} <- upsert_filter(resource, identity),
          {:ok, conflict} <-
            upsert_conflict(query, changeset, keys, identity, identity_filter, props),
          {:ok, {update, params, update_props}} <-
@@ -901,7 +913,10 @@ defmodule AshAge.DataLayer do
          match: conflict_statement(conflict),
          update: update,
          bindings: bindings,
-         keys: keys,
+         arbiter: Identity.index_name(resource, identity),
+         graph: graph,
+         label: label,
+         tenant_scoped?: Ash.Resource.Info.multitenancy_attribute(resource) in keys,
          values: Map.get(conflict, :values),
          identity_filter: identity_filter
        }}
@@ -925,42 +940,18 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp upsert_identity_filter(resource, identity) do
-    base = Ash.Resource.Info.base_filter(resource)
-    predicate = identity && identity.where
-    filters = Enum.reject([base, predicate], &is_nil/1)
+  defp upsert_filter(resource, identity),
+    do: normalize_upsert_filter(Identity.filter(resource, identity), resource)
 
-    with {:ok, filter} <-
-           Ash.Filter.parse(resource, if(filters == [], do: nil, else: [and: filters])),
-         :ok <- validate_local_upsert_filter(resource, filter) do
-      {:ok, filter}
-    end
+  defp normalize_upsert_filter({:error, :requires_stored_attributes}, resource) do
+    {:error,
+     CreateFailed.exception(
+       resource: resource,
+       reason: "upsert filters must refer to stored attributes on the resource"
+     )}
   end
 
-  defp validate_local_upsert_filter(_resource, nil), do: :ok
-
-  defp validate_local_upsert_filter(resource, filter) do
-    skip = Info.skip(resource)
-
-    if Enum.all?(Ash.Filter.list_refs(filter), &stored_upsert_ref?(&1, skip)) do
-      :ok
-    else
-      {:error,
-       CreateFailed.exception(
-         resource: resource,
-         reason: "upsert filters must refer to stored attributes on the resource"
-       )}
-    end
-  end
-
-  defp stored_upsert_ref?(
-         %{attribute: %Attribute{name: name}, relationship_path: []},
-         skip
-       ) do
-    name not in skip
-  end
-
-  defp stored_upsert_ref?(_ref, _skip), do: false
+  defp normalize_upsert_filter(result, _resource), do: result
 
   defp upsert_conflict(query, changeset, keys, identity, identity_filter, props) do
     values = Enum.map(keys, &{&1, Ash.Changeset.get_attribute(changeset, &1)})
@@ -1011,7 +1002,11 @@ defmodule AshAge.DataLayer do
     incoming = struct(changeset.data, changeset.attributes)
 
     with {:ok, filter} <- upsert_condition(changeset, incoming),
-         :ok <- validate_local_upsert_filter(changeset.resource, filter),
+         :ok <-
+           normalize_upsert_filter(
+             Identity.validate_filter(changeset.resource, filter),
+             changeset.resource
+           ),
          {:ok, query, condition} <- Filter.translate(filter, query) do
       where = if condition == "", do: "", else: " AND (#{condition})"
       sql = Parameterized.statement(query.graph, match <> where <> set <> " RETURN n", n: :agtype)
@@ -1077,32 +1072,99 @@ defmodule AshAge.DataLayer do
     {query, set}
   end
 
-  defp run_upsert(repo, resource, changeset, prepared, rls_active?) do
-    with :ok <- validate_upsert_visibility(changeset, prepared, rls_active?),
-         {:ok, records} <- find_upsert_conflicts(repo, resource, prepared) do
+  defp run_upsert(_repo, _resource, _changeset, _prepared, 0),
+    do: {:error, serialization_failure()}
+
+  defp run_upsert(repo, resource, changeset, prepared, attempts) do
+    with {:ok, records} <- find_upsert_conflicts(repo, resource, prepared) do
       case records do
-        [] -> execute_vertex_create(resource, repo, prepared.insert, prepared.bindings)
-        [record] -> update_upsert_conflict(repo, resource, changeset, prepared, record)
+        [] -> insert_upsert(repo, resource, changeset, prepared, attempts)
+        [{id, _record}] -> lock_upsert_conflict(repo, resource, changeset, prepared, id, attempts)
         _ -> duplicate_identity_error(resource)
       end
     end
   end
 
-  defp validate_upsert_visibility(changeset, prepared, true) do
-    tenant_attribute = Ash.Resource.Info.multitenancy_attribute(changeset.resource)
+  defp insert_upsert(repo, resource, changeset, prepared, attempts) do
+    case execute_vertex_create(
+           resource,
+           repo,
+           prepared.insert,
+           prepared.bindings,
+           prepared.arbiter
+         ) do
+      {:error, :identity_conflict} ->
+        recover_upsert(repo, resource, changeset, prepared, attempts)
 
-    if is_nil(prepared.match) or tenant_attribute in prepared.keys do
-      :ok
-    else
-      {:error,
-       CreateFailed.exception(
-         resource: changeset.resource,
-         reason: "row-level security hides records outside the upsert identity scope"
-       )}
+      result ->
+        result
     end
   end
 
-  defp validate_upsert_visibility(_changeset, _prepared, false), do: :ok
+  defp recover_upsert(repo, resource, changeset, prepared, attempts) do
+    with {:ok, records} <- find_upsert_conflicts(repo, resource, prepared) do
+      case records do
+        [] -> retry_invisible_conflict(repo, resource, changeset, prepared, attempts)
+        [{id, _record}] -> lock_upsert_conflict(repo, resource, changeset, prepared, id, attempts)
+        _ -> duplicate_identity_error(resource)
+      end
+    end
+  end
+
+  defp retry_invisible_conflict(repo, resource, changeset, prepared, attempts) do
+    # A unique index can see a committed row newer than a repeatable snapshot.
+    # PostgreSQL's ON CONFLICT reports that case as a serialization failure.
+    sql = """
+    SELECT current_setting('transaction_isolation'),
+           pg_catalog.row_security_active(to_regclass(format('%I.%I', $1::text, $2::text)))
+    """
+
+    case execute_query(repo, sql, [to_string(prepared.graph), prepared.label], :read) do
+      {:ok, %{rows: [[level, rls?]]}}
+      when level in ["repeatable read", "serializable"] and (not rls? or prepared.tenant_scoped?) ->
+        {:error, serialization_failure()}
+
+      {:ok, %{rows: [[_level, true]]}} ->
+        {:error,
+         StaleRecord.exception(resource: resource, filter: redacted_filter(prepared.values || []))}
+
+      {:ok, _} ->
+        run_upsert(repo, resource, changeset, prepared, attempts - 1)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp lock_upsert_conflict(repo, resource, changeset, prepared, id, attempts) do
+    graph = Migration.validate_identifier!(prepared.graph)
+    label = Migration.validate_identifier!(prepared.label)
+
+    sql =
+      ~s|SELECT 1 FROM ONLY "#{graph}"."#{label}" | <>
+        "WHERE id = $1::text::ag_catalog.graphid FOR UPDATE"
+
+    case execute_query(repo, sql, [to_string(id)], :read) do
+      {:ok, %{rows: [[1]]}} ->
+        update_locked_conflict(repo, resource, changeset, prepared, id, attempts)
+
+      {:ok, %{rows: []}} ->
+        run_upsert(repo, resource, changeset, prepared, attempts - 1)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp update_locked_conflict(repo, resource, changeset, prepared, id, attempts) do
+    with {:ok, records} <- find_upsert_conflicts(repo, resource, prepared) do
+      case records do
+        [{^id, record}] -> update_upsert_conflict(repo, resource, changeset, prepared, record)
+        _ when length(records) > 1 -> duplicate_identity_error(resource)
+        _ -> run_upsert(repo, resource, changeset, prepared, attempts - 1)
+      end
+    end
+  end
 
   defp duplicate_identity_error(resource) do
     {:error,
@@ -1122,12 +1184,24 @@ defmodule AshAge.DataLayer do
 
   defp find_upsert_conflicts(repo, resource, %{match: match, bindings: bindings}) do
     with {:ok, %{rows: rows}} <- execute_query(repo, match, bindings, :read) do
-      {:ok, decode_records(resource, rows)}
+      {:ok,
+       Enum.map(rows, fn [text] ->
+         vertex = Agtype.decode(text)
+
+         attrs =
+           Cast.vertex_to_resource_attrs(
+             vertex,
+             Info.attribute_map(resource),
+             Info.attribute_types(resource)
+           )
+
+         {vertex.id, struct(resource, attrs)}
+       end)}
     end
   end
 
   defp update_upsert_conflict(repo, resource, changeset, prepared, conflict_record) do
-    case execute_query(repo, prepared.update, prepared.bindings, :write) do
+    case execute_query(repo, prepared.update, prepared.bindings, {:write, resource}) do
       {:ok, %{rows: []}} ->
         {:ok, skipped_upsert(changeset, prepared, conflict_record)}
 
@@ -1580,22 +1654,42 @@ defmodule AshAge.DataLayer do
          return_records?,
          changeset
        ) do
-    pk_fields = Ash.Resource.Info.primary_key(resource)
+    with :ok <- verify_bulk_update_keys(query, label, resource) do
+      run_update_set(
+        query,
+        label,
+        set_str,
+        changed_attrs,
+        atomic_params,
+        resource,
+        return_records?,
+        changeset
+      )
+    end
+  end
 
-    with_vertex_write_lock(query.repo, query.graph, label, fn _rls_active? ->
-      with :ok <- precheck_no_duplicate_pk(query, label, pk_fields, resource) do
-        run_update_set(
-          query,
-          label,
-          set_str,
-          changed_attrs,
-          atomic_params,
-          resource,
-          return_records?,
-          changeset
-        )
-      end
-    end)
+  defp verify_bulk_update_keys(query, label, resource) do
+    sql = """
+    SELECT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_index
+      WHERE indexrelid = to_regclass(format('%I.%I', $1::text, $2::text))
+        AND indrelid = to_regclass(format('%I.%I', $1::text, $3::text))
+        AND indisunique AND indisvalid AND indpred IS NULL
+    )
+    """
+
+    args = [to_string(query.graph), Identity.index_name(resource, nil), label]
+
+    case execute_query(query.repo, sql, args, :read) do
+      {:ok, %{rows: [[true]]}} ->
+        :ok
+
+      {:ok, %{rows: [[false]]}} ->
+        precheck_no_duplicate_pk(query, label, Identity.keys(resource, nil), resource)
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   defp precheck_no_duplicate_pk(query, label, pk_fields, resource) do
@@ -1637,7 +1731,7 @@ defmodule AshAge.DataLayer do
     where_params = Map.drop(where_params, Map.keys(changed_attrs))
     params = changed_attrs |> Map.merge(where_params) |> Map.merge(atomic_params)
 
-    case build_and_query(query.repo, query.graph, cypher, params, :write, n: :agtype) do
+    case build_and_query(query.repo, query.graph, cypher, params, {:write, resource}, n: :agtype) do
       {:ok, %{rows: rows}} ->
         modifying =
           Map.keys(changeset.attributes) ++
@@ -1924,8 +2018,8 @@ defmodule AshAge.DataLayer do
     {:ok, struct(resource, attrs)}
   end
 
-  # AGE enforces no PK uniqueness, so duplicate-keyed vertices are creatable
-  # outside Ash; an update WHERE can then match 2+ rows. Fail closed with a
+  # Labels without the identity migration can contain duplicate keys and an
+  # update can match two or more vertices. Fail closed with a
   # value-free reason (the count is structural) — never a FunctionClauseError
   # crossing the callback boundary. Destroy's [_ | _] clause already tolerates
   # this; update must not silently pick one row, so it errors instead. The SET
@@ -1969,6 +2063,8 @@ defmodule AshAge.DataLayer do
   @doc false
   def normalize_db_error(%module{} = error, _kind)
       when module in [
+             Ash.Error.Invalid,
+             Ash.Error.Unknown,
              CreateFailed,
              InvalidAttribute,
              InvalidChanges,
@@ -1981,6 +2077,34 @@ defmodule AshAge.DataLayer do
              UpdateFailed
            ],
       do: error
+
+  def normalize_db_error(%Postgrex.Error{postgres: %{code: :serialization_failure}}, _kind),
+    do: serialization_failure()
+
+  def normalize_db_error(
+        %Postgrex.Error{postgres: %{code: :unique_violation, constraint: name}},
+        {:upsert, _resource, name}
+      ),
+      do: :identity_conflict
+
+  def normalize_db_error(error, {:upsert, resource, _arbiter}),
+    do: normalize_db_error(error, {:write, resource})
+
+  def normalize_db_error(
+        %Postgrex.Error{postgres: %{code: :unique_violation, constraint: name}} = error,
+        {:write, resource}
+      ) do
+    case Identity.constraint_fields(resource, name) do
+      {fields, message} ->
+        errors = Enum.map(fields, &InvalidAttribute.exception(field: &1, message: message))
+        Ash.Error.to_error_class(errors)
+
+      nil ->
+        normalize_db_error(error, :write)
+    end
+  end
+
+  def normalize_db_error(error, {:write, _resource}), do: normalize_db_error(error, :write)
 
   def normalize_db_error(:params_not_json_encodable = reason, kind),
     do: invalid_query_input(kind, redact_db_error(reason))
@@ -2002,8 +2126,8 @@ defmodule AshAge.DataLayer do
   # The data layer builds SQL with Parameterized and supplies values as bindings.
   # Fixed catalog queries and the RLS GUC update also bind their values.
   # sobelow_skip ["SQL.Query"]
-  def execute_query(repo, sql, params, kind) do
-    case SQL.query(repo, sql, params, log: false, telemetry_event: false) do
+  def execute_query(repo, sql, params, kind, opts \\ []) do
+    case SQL.query(repo, sql, params, [log: false, telemetry_event: false] ++ opts) do
       {:ok, _} = result -> result
       {:error, error} -> {:error, normalize_db_error(error, kind)}
     end
@@ -2012,6 +2136,18 @@ defmodule AshAge.DataLayer do
   catch
     :exit, {reason, {DBConnection.Holder, :checkout, _args}} ->
       {:error, normalize_db_error(reason, kind)}
+  end
+
+  defp serialization_failure do
+    [
+      postgres: %{
+        code: "40001",
+        severity: "ERROR",
+        message: "could not serialize concurrent write"
+      }
+    ]
+    |> Postgrex.Error.exception()
+    |> Ash.Error.to_error_class()
   end
 
   defp run_transaction(repo, fun) do
@@ -2035,15 +2171,7 @@ defmodule AshAge.DataLayer do
       {:error, normalize_db_error(reason, :write)}
   end
 
-  # AGE implements CREATE and SET against PostgreSQL label tables. Keep the
-  # relation stable across the existence/cardinality check and the mutation.
-  defp with_vertex_write_lock(repo, graph, label, fun) do
-    operation = fn ->
-      with {:ok, rls_active?} <- lock_vertex_label(repo, graph, label) do
-        fun.(rls_active?)
-      end
-    end
-
+  defp in_write_transaction(repo, operation) do
     if repo.in_transaction?() do
       operation.()
     else
@@ -2053,55 +2181,6 @@ defmodule AshAge.DataLayer do
         {:error, _} = error -> error
       end
     end
-  end
-
-  defp lock_vertex_label(repo, graph, label) do
-    sql = """
-    SELECT current_setting('transaction_isolation'),
-           to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL
-    """
-
-    case execute_query(repo, sql, [to_string(graph), label], :read) do
-      {:ok, %{rows: [[level, exists?]]}} when level in ["read committed", "read uncommitted"] ->
-        lock_label_relation(repo, graph, label, exists?)
-
-      {:ok, _} ->
-        {:error,
-         InvalidChanges.exception(
-           message: "upserts and bulk updates require READ COMMITTED visibility for label locks"
-         )}
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  defp lock_label_relation(repo, graph, label, true) do
-    sql =
-      "SELECT pg_catalog.row_security_active(to_regclass(format('%I.%I', $1::text, $2::text)))"
-
-    with {:ok, _} <- lock_relation(repo, graph, label),
-         {:ok, %{rows: [[active?]]}} <- execute_query(repo, sql, [to_string(graph), label], :read) do
-      {:ok, active?}
-    end
-  end
-
-  defp lock_label_relation(repo, graph, label, false) do
-    # A new vertex label inherits from this table. Its creation needs a
-    # conflicting inheritance lock even if it comes from a direct Cypher call.
-    sql = "SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL"
-
-    with {:ok, _} <- lock_relation(repo, graph, "_ag_label_vertex"),
-         {:ok, %{rows: [[exists?]]}} <- execute_query(repo, sql, [to_string(graph), label], :read) do
-      if exists?, do: lock_label_relation(repo, graph, label, true), else: {:ok, false}
-    end
-  end
-
-  defp lock_relation(repo, graph, label) do
-    graph = AshAge.Migration.validate_identifier!(graph)
-    label = AshAge.Migration.validate_identifier!(label)
-    sql = ~s|LOCK TABLE ONLY "#{graph}"."#{label}" IN SHARE ROW EXCLUSIVE MODE|
-    execute_query(repo, sql, [], :write)
   end
 
   defp handle_database_exception(%module{} = error, kind, _stacktrace)
@@ -2210,8 +2289,8 @@ defmodule AshAge.DataLayer do
     label = validated_label(resource)
 
     with {:ok, prepared} <- prepare_bulk_upserts(resource, graph, label, entries, opts) do
-      with_vertex_write_lock(repo, graph, label, fn rls_active? ->
-        run_bulk_upserts(repo, resource, prepared, opts, rls_active?)
+      in_write_transaction(repo, fn ->
+        run_bulk_upserts(repo, resource, prepared, opts)
       end)
     end
   end
@@ -2221,8 +2300,8 @@ defmodule AshAge.DataLayer do
     label = validated_label(resource)
     return_records? = Map.get(opts, :return_records?, false)
 
-    # Group by key-set so each UNWIND CREATE emits SET clauses for exactly the
-    # keys present in that group — no null-fill across differently-shaped rows.
+    # Group by key-set so each UNWIND CREATE binds only the properties present
+    # in that group.
     # Property maps are paired with their changeset so returned vertices can be
     # stamped with the changeset's bulk_create_index for Ash's record→changeset
     # mapping.
@@ -2245,11 +2324,11 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp run_bulk_upserts(repo, resource, entries, opts, rls_active?) do
+  defp run_bulk_upserts(repo, resource, entries, opts) do
     entries
     |> Enum.reduce_while({:ok, []}, fn {changeset, prepared}, {:ok, acc} ->
       repo
-      |> run_upsert(resource, changeset, prepared, rls_active?)
+      |> run_upsert(resource, changeset, prepared, 3)
       |> bulk_upsert_result(changeset, opts, acc)
     end)
     |> bulk_upsert_records(Map.get(opts, :return_records?, false))
@@ -2314,25 +2393,16 @@ defmodule AshAge.DataLayer do
 
   # Runs one key-set group's UNWIND CREATE. `keys` are the property keys shared by
   # every row in the group; each is validated as an AGE identifier before it is
-  # interpolated into the SET clause. Row values are carried as a single list
+  # interpolated into the CREATE map. Row values are carried as a single list
   # param `$rows` (an agtype array of maps) — serialize_value has already tagged
   # binary/date values so they round-trip through Jason.encode! + AGE.
   defp bulk_create_cypher(label, keys) do
-    set_clause =
-      Enum.map_join(keys, ", ", fn key ->
-        key = AshAge.Migration.validate_identifier!(key)
-        "n.`#{key}` = row.`#{key}`"
-      end)
-
-    if set_clause == "" do
-      "UNWIND $rows AS row CREATE (n:#{label}) RETURN n"
-    else
-      "UNWIND $rows AS row CREATE (n:#{label}) SET #{set_clause} RETURN n"
-    end
+    create = vertex_pattern(label, keys, &"row.`#{&1}`")
+    "UNWIND $rows AS row CREATE #{create} RETURN n"
   end
 
   defp run_bulk_group(resource, repo, group_entries, {sql, bindings}, return_records?) do
-    case execute_query(repo, sql, bindings, :write) do
+    case execute_query(repo, sql, bindings, {:write, resource}) do
       {:ok, %{rows: result_rows}} ->
         cond do
           not return_records? ->

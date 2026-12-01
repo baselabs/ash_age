@@ -71,7 +71,7 @@ defmodule AshAge.DataCase do
   end
 
   @doc """
-  Runs `fun` with a freshly created AGE graph (and the given `:vlabels`/`:elabels`),
+  Runs `fun` with a freshly created AGE graph and the given labels and resources,
   dropping the graph afterward. Graph DDL and the work inside `fun` run on a real
   (unboxed) connection because `create_graph` is not cleanly rolled back; the
   `drop_graph` in the `after` is what cleans up.
@@ -84,6 +84,7 @@ defmodule AshAge.DataCase do
     graph = Migration.validate_identifier!(graph)
     vlabels = opts |> Keyword.get(:vlabels, []) |> Enum.map(&Migration.validate_identifier!/1)
     elabels = opts |> Keyword.get(:elabels, []) |> Enum.map(&Migration.validate_identifier!/1)
+    resources = Keyword.get(opts, :resources, [])
 
     SQL.Sandbox.unboxed_run(AshAge.TestRepo, fn ->
       exec(~s|SELECT ag_catalog.create_graph('#{graph}')|)
@@ -91,6 +92,9 @@ defmodule AshAge.DataCase do
       Enum.each(elabels, &exec(~s|SELECT ag_catalog.create_elabel('#{graph}', '#{&1}')|))
 
       try do
+        if resources != [],
+          do: Migration.provision_tenant(AshAge.TestRepo, graph, resources: resources)
+
         fun.()
       after
         exec(~s|SELECT ag_catalog.drop_graph('#{graph}', true)|)

@@ -4,7 +4,78 @@
 defmodule Mix.Tasks.AshAge.Gen.MigrationTest do
   use ExUnit.Case, async: true
 
+  import Ash.Expr
+
+  alias Ash.Resource.Info, as: ResourceInfo
+  alias AshAge.Identity
   alias Mix.Tasks.AshAge.Gen.Migration
+
+  defmodule Account do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph :accounts
+      label :Account
+      repo AshAge.TestRepo
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :group_id
+    end
+
+    attributes do
+      uuid_primary_key :id
+      attribute :group_id, :string, allow_nil?: false, public?: true
+      attribute :email, :string, public?: true
+      attribute :active, :boolean, public?: true
+    end
+
+    identities do
+      identity :local_email, [:email], where: expr(active == true), nils_distinct?: false
+      identity :global_email, [:email], all_tenants?: true
+    end
+  end
+
+  test "snapshots primary, tenant-scoped, and global identity indexes in the migration" do
+    source = Migration.migration_source(AccountMigration, [{Account, :accounts}])
+    statements = migration_statements(source)
+    local = identity_statement(statements, :local_email)
+    global = identity_statement(statements, :global_email)
+
+    assert local =~ ~s|ON "accounts"."Account"|
+    assert local =~ ~s|properties, '"group_id"'::ag_catalog.agtype|
+    assert local =~ ~s|properties, '"email"'::ag_catalog.agtype|
+    assert local =~ "NULLS NOT DISTINCT WHERE"
+    assert local =~ ~s|properties, '"active"'::ag_catalog.agtype|
+    refute global =~ "group_id"
+    refute global =~ "NULLS NOT DISTINCT"
+    assert Enum.any?(statements, &String.contains?(&1, Identity.index_name(Account, nil)))
+    assert Enum.count(statements, &String.starts_with?(&1, "DROP INDEX")) == 3
+  end
+
+  defp identity_statement(statements, name) do
+    identity = ResourceInfo.identity(Account, name)
+    index = Identity.index_name(Account, identity)
+
+    Enum.find(
+      statements,
+      &(String.contains?(&1, "CREATE UNIQUE INDEX") and String.contains?(&1, index))
+    )
+  end
+
+  defp migration_statements(source) do
+    source
+    |> Code.string_to_quoted!()
+    |> Macro.prewalk([], fn
+      {:execute, _, [sql]} = node, acc when is_binary(sql) -> {node, [sql | acc]}
+      node, acc -> {node, acc}
+    end)
+    |> elem(1)
+  end
 
   describe "validate_migration_name!/1" do
     test "accepts valid snake_case names" do

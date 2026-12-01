@@ -16,7 +16,7 @@ defmodule AshAge.Migration do
 
         def up do
           create_age_graph("my_graph")
-          create_vertex_label("my_graph", "Entity")
+          create_vertex_label("my_graph", MyApp.Entity)
           create_edge_label("my_graph", "RELATES_TO")
           create_vertex_index("my_graph", "Entity", "tenant_id")
         end
@@ -27,6 +27,9 @@ defmodule AshAge.Migration do
       end
   """
 
+  alias Ash.Resource.Info, as: ResourceInfo
+  alias AshAge.DataLayer.Info
+  alias AshAge.Identity
   alias Ecto.Adapters.SQL
 
   @doc """
@@ -61,27 +64,16 @@ defmodule AshAge.Migration do
   end
 
   @doc """
-  Creates a vertex label in the given graph.
+  Creates a vertex label in the given graph. Pass an AshAge resource to create
+  its primary-key and identity indexes, including on a label that already exists.
+  A label name alone creates a label for raw Cypher use.
 
   Idempotent — checks `ag_catalog.ag_label` before creating.
   """
-  @spec create_vertex_label(String.t(), String.t()) :: :ok
-  def create_vertex_label(graph_name, label) do
-    validate_identifier!(graph_name)
-    validate_identifier!(label)
-
-    execute("""
-    DO $$
-    BEGIN
-      IF NOT EXISTS (
-        SELECT 1 FROM ag_catalog.ag_label
-        WHERE name = '#{label}'
-          AND graph = (SELECT graphid FROM ag_catalog.ag_graph WHERE name = '#{graph_name}')
-      ) THEN
-        PERFORM ag_catalog.create_vlabel('#{graph_name}', '#{label}');
-      END IF;
-    END $$;
-    """)
+  @spec create_vertex_label(String.t() | atom(), String.t() | atom()) :: :ok
+  def create_vertex_label(graph_name, resource_or_label) do
+    graph = validate_identifier!(graph_name)
+    graph |> vertex_ddl(resource_or_label) |> Enum.each(&execute/1)
 
     :ok
   end
@@ -206,6 +198,7 @@ defmodule AshAge.Migration do
 
   `opts`:
     * `:vlabels` — vertex labels to create (default `[]`)
+    * `:resources` — AshAge resources whose vertex labels and identity indexes to create (default `[]`)
     * `:elabels` — edge labels to create (default `[]`)
 
   Idempotent: guarded by `IF NOT EXISTS` against `ag_catalog`, so re-runs are
@@ -214,20 +207,24 @@ defmodule AshAge.Migration do
   @spec provision_tenant(module(), String.t(), keyword()) :: :ok
   def provision_tenant(repo, graph_name, opts \\ []) do
     graph = validate_identifier!(graph_name)
-    vlabels = opts |> Keyword.get(:vlabels, []) |> Enum.map(&validate_identifier!/1)
     elabels = opts |> Keyword.get(:elabels, []) |> Enum.map(&validate_identifier!/1)
+    vertices = Keyword.get(opts, :vlabels, []) ++ Keyword.get(opts, :resources, [])
+    vertices = Enum.flat_map(vertices, &vertex_ddl(graph, &1))
 
-    run(repo, """
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name = '#{graph}') THEN
-        PERFORM ag_catalog.create_graph('#{graph}');
-      END IF;
-    END $$;
-    """)
+    {:ok, :ok} =
+      repo.transaction(fn ->
+        run(repo, """
+        DO $$
+        BEGIN
+          IF NOT EXISTS (SELECT 1 FROM ag_catalog.ag_graph WHERE name = '#{graph}') THEN
+            PERFORM ag_catalog.create_graph('#{graph}');
+          END IF;
+        END $$;
+        """)
 
-    Enum.each(vlabels, &run(repo, label_ddl(graph, &1, "create_vlabel")))
-    Enum.each(elabels, &run(repo, label_ddl(graph, &1, "create_elabel")))
+        Enum.each(vertices, &run(repo, &1))
+        Enum.each(elabels, &run(repo, label_ddl(graph, &1, "create_elabel")))
+      end)
 
     :ok
   end
@@ -330,6 +327,16 @@ defmodule AshAge.Migration do
       END IF;
     END $$;
     """
+  end
+
+  defp vertex_ddl(graph, resource_or_label) do
+    if ResourceInfo.resource?(resource_or_label) do
+      label = resource_or_label |> Info.label() |> validate_identifier!()
+      indexes = Identity.indexes(resource_or_label, graph, if_not_exists: true)
+      [label_ddl(graph, label, "create_vlabel") | Enum.map(indexes, & &1.create)]
+    else
+      [label_ddl(graph, validate_identifier!(resource_or_label), "create_vlabel")]
+    end
   end
 
   # The private callers generate DDL from validated names and fixed SQL clauses.

@@ -20,17 +20,27 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
   - `-r`, `--repo` — The repo to generate the migration for
   - `--migrations-path` — Custom path for the migration file
+  - `--resource` — An AshAge resource module (repeatable). Generate its label and identity indexes.
+  - `--graph` — Graph for a context-multitenant resource (repeat for each existing tenant graph).
 
   ## Examples
 
       $ mix ash_age.gen.migration create_my_graph
       $ mix ash_age.gen.migration add_person_label -r MyApp.Repo
+      $ mix ash_age.gen.migration enforce_identities --resource MyApp.Person
+      $ mix ash_age.gen.migration enforce_tenant_identities --resource MyApp.Doc --graph docs_a --graph docs_b
   """
 
   use Mix.Task
 
   import Mix.Generator
   import Mix.Ecto
+
+  alias Ash.Resource.Info, as: ResourceInfo
+  alias AshAge.DataLayer
+  alias AshAge.DataLayer.Info
+  alias AshAge.Identity
+  alias AshAge.Migration
 
   @impl Mix.Task
   # The operator supplies one validated migration name to this local Mix task.
@@ -40,7 +50,7 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
 
     {opts, parsed} =
       OptionParser.parse!(args,
-        strict: [repo: :string, migrations_path: :string],
+        strict: [repo: :string, migrations_path: :string, resource: :keep, graph: :keep],
         aliases: [r: :repo]
       )
 
@@ -57,9 +67,8 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
     file =
       Path.join(path, "#{timestamp()}_#{name}.exs")
 
-    assigns = [mod: Module.concat([repo, Migrations, Macro.camelize(name)])]
-
-    create_file(file, migration_template(assigns))
+    mod = Module.concat([repo, Migrations, Macro.camelize(name)])
+    create_file(file, migration_source(mod, targets(opts, repo)))
 
     if open?(file) do
       Mix.shell().info("""
@@ -69,6 +78,52 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
           $ mix ecto.migrate
       """)
     end
+  end
+
+  @doc false
+  def migration_source(mod, []), do: migration_template(mod: mod)
+
+  def migration_source(mod, targets) do
+    targets =
+      Enum.map(targets, fn {resource, graph} ->
+        graph = Migration.validate_identifier!(graph)
+        label = resource |> Info.label() |> Migration.validate_identifier!()
+        {graph, label, Identity.indexes(resource, graph)}
+      end)
+
+    identity_migration_template(mod: mod, targets: targets)
+  end
+
+  defp targets(opts, repo) do
+    resources = Keyword.get_values(opts, :resource)
+    graphs = opts |> Keyword.get_values(:graph) |> Enum.uniq()
+
+    if resources == [] and graphs != [], do: Mix.raise("--graph requires --resource")
+
+    resources
+    |> Enum.uniq()
+    |> Enum.flat_map(&resource_targets(&1, repo, graphs))
+  end
+
+  # Resource modules already exist in the compiled host application.
+  defp resource_targets(name, repo, graphs) do
+    resource = Module.safe_concat([name])
+
+    unless Code.ensure_loaded?(resource) and ResourceInfo.resource?(resource) and
+             ResourceInfo.data_layer(resource) == DataLayer and Info.repo(resource) == repo do
+      Mix.raise("#{name} must be an AshAge resource using #{inspect(repo)}")
+    end
+
+    if ResourceInfo.multitenancy_strategy(resource) == :context do
+      if graphs == [], do: Mix.raise("supply --graph for each tenant graph of #{name}")
+      Enum.map(graphs, &{resource, &1})
+    else
+      if graphs != [], do: Mix.raise("--graph is only accepted for context-multitenant resources")
+      [{resource, Info.graph(resource)}]
+    end
+  rescue
+    ArgumentError ->
+      Mix.raise("could not load the compiled resource #{name}")
   end
 
   @doc false
@@ -133,7 +188,7 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
       # create_age_graph("my_graph")
 
       # Create vertex labels
-      # create_vertex_label("my_graph", "MyVertex")
+      # create_vertex_label("my_graph", MyApp.MyVertex)
 
       # Create edge labels
       # create_edge_label("my_graph", "MY_EDGE")
@@ -146,6 +201,23 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
       # Drop the graph and all its data
       # drop_age_graph("my_graph")
     end
+  end
+  """)
+
+  embed_template(:identity_migration, """
+  defmodule <%= inspect @mod %> do
+    use Ecto.Migration
+    import AshAge.Migration, only: [create_age_graph: 1, create_vertex_label: 2]
+
+    def up do
+  <%= for {graph, label, indexes} <- @targets do %>    create_age_graph(<%= inspect graph %>)
+      create_vertex_label(<%= inspect graph %>, <%= inspect label %>)
+  <%= for index <- indexes do %>    execute(<%= inspect(index.create, printable_limit: :infinity) %>)
+  <% end %><% end %>  end
+
+    def down do
+  <%= for {_graph, _label, indexes} <- Enum.reverse(@targets), index <- Enum.reverse(indexes) do %>    execute(<%= inspect index.drop %>)
+  <% end %>  end
   end
   """)
 end

@@ -43,6 +43,21 @@ defmodule AshAge.Query.Filter do
     do_translate(filter, query, source)
   end
 
+  @doc false
+  def index_predicate(nil, _properties), do: {:ok, ""}
+
+  def index_predicate(filter, properties) do
+    with {:ok, _query, sql} <- translate(filter, %Query{}, {:index, properties}) do
+      {:ok, sql}
+    end
+  end
+
+  @doc false
+  def index_property(property) do
+    property = AshAge.Migration.validate_identifier!(property)
+    ~s|ag_catalog.agtype_access_operator(properties, '"#{property}"'::ag_catalog.agtype)|
+  end
+
   # Boolean expressions
   defp do_translate(%Ash.Query.BooleanExpression{op: :and, left: l, right: r}, query, source) do
     with {:ok, query, left_clause} <- do_translate(l, query, source),
@@ -80,8 +95,8 @@ defmodule AshAge.Query.Filter do
        when is_map_key(@comparisons, mod) do
     with :ok <- rangeable(attr, mod),
          :ok <- require_literal(value, mod, attr) do
-      {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr, source)} #{@comparisons[mod]} #{param_ref}"}
+      {query, right} = operand(query, cast_value(value, attr), source)
+      {:ok, query, comparison(prop_ref(attr, source), @comparisons[mod], right, source)}
     end
   end
 
@@ -105,8 +120,8 @@ defmodule AshAge.Query.Filter do
        )
        when is_list(values) do
     with :ok <- require_literal(values, Ash.Query.Operator.In, attr) do
-      {query, param_ref} = Query.add_param(query, Enum.map(values, &cast_value(&1, attr)))
-      {:ok, query, "#{prop_ref(attr, source)} IN #{param_ref}"}
+      {query, right} = operand(query, Enum.map(values, &cast_value(&1, attr)), source)
+      {:ok, query, comparison(prop_ref(attr, source), "IN", right, source)}
     end
   end
 
@@ -149,8 +164,8 @@ defmodule AshAge.Query.Filter do
             ] do
     with :ok <- require_literal(value, @string_predicates[mod], attr),
          :ok <- string_predicate_case_sensitive(mod, attr, value) do
-      {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr, source)} #{@string_predicates[mod]} #{param_ref}"}
+      {query, right} = operand(query, cast_value(value, attr), source)
+      {:ok, query, comparison(prop_ref(attr, source), @string_predicates[mod], right, source)}
     end
   end
 
@@ -191,6 +206,48 @@ defmodule AshAge.Query.Filter do
     Cast.serialize_value(value, {attr_type(attr), attr_constraints(attr)})
   end
 
+  defp operand(query, value, {:index, _properties}), do: {query, index_literal(value)}
+  defp operand(query, value, _source), do: Query.add_param(query, value)
+
+  defp index_literal(nil), do: "NULL::ag_catalog.agtype"
+
+  defp index_literal(value) do
+    # Encode each JSON byte so a declared constant cannot end either the SQL
+    # literal or the dollar-quoted migration statement.
+    bytes =
+      for <<byte <- Jason.encode!(value)>>, do: "\\x" <> Base.encode16(<<byte>>, case: :lower)
+
+    "E'#{IO.iodata_to_binary(bytes)}'::ag_catalog.agtype"
+  end
+
+  defp comparison(left, "IN", right, {:index, _properties}) do
+    "ag_catalog.agtype_eq(ag_catalog.agtype_in_operator(#{right}, #{left}), 'true'::ag_catalog.agtype)"
+  end
+
+  defp comparison(left, "CONTAINS", right, {:index, _properties}) do
+    "ag_catalog.agtype_eq(ag_catalog.agtype_string_match_contains(#{left}, #{right}), 'true'::ag_catalog.agtype)"
+  end
+
+  # AGE marks its prefix and suffix functions STABLE. PostgreSQL requires
+  # IMMUTABLE index predicates. The stored values here are JSON strings.
+  defp comparison(left, "STARTS WITH", right, {:index, _properties}) do
+    "pg_catalog.starts_with(#{index_string(left)}, #{index_string(right)})"
+  end
+
+  defp comparison(left, "ENDS WITH", right, {:index, _properties}) do
+    left = index_string(left)
+    right = index_string(right)
+    ~s|pg_catalog.right(#{left}, pg_catalog.char_length(#{right})) COLLATE "C" = #{right}|
+  end
+
+  defp comparison(left, op, right, {:index, _properties}) do
+    "#{left} OPERATOR(ag_catalog.#{op}) #{right}"
+  end
+
+  defp comparison(left, op, right, _source), do: "#{left} #{op} #{right}"
+
+  defp index_string(operand), do: "((#{operand})::text::jsonb #>> '{}')"
+
   # Property ref on the matched `n` node: identifier-validate + backtick-quote.
   # Mandatory — a bare `n.count` (Cypher keyword colliding with the `count()`
   # aggregate) mis-parses in AGE as a syntax error at the following operator
@@ -201,6 +258,8 @@ defmodule AshAge.Query.Filter do
   defp prop_ref(attr, :vertex) do
     "n.`#{AshAge.Migration.validate_identifier!(attr.name)}`"
   end
+
+  defp prop_ref(attr, {:index, properties}), do: index_property(Map.fetch!(properties, attr.name))
 
   defp prop_ref(attr, props) when is_map(props) do
     key = AshAge.Migration.validate_identifier!(attr.name)

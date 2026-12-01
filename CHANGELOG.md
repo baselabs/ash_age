@@ -27,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Honor upsert identities, partial predicates, conflict conditions, and update fields and defaults.
 - Support bulk upserts and correlate inserted, updated, and skipped records with their inputs.
-- Serialize upsert conflict detection and bulk update cardinality checks with PostgreSQL label locks.
+- Enforce primary keys and Ash identities with PostgreSQL unique indexes. On existing graphs, run
+  `mix ash_age.gen.migration enforce_age_identities --resource MyApp.Entity` and then
+  `mix ecto.migrate`. For context multitenancy, pass one `--graph` per existing tenant graph.
 - Encode each write parameter document once and prepare all bulk create groups before writing.
 - Apply the update query's scope to no-op atomic updates and return matched records when requested.
 - Preserve already-loaded fields and relationships when applying a single-record atomic update.

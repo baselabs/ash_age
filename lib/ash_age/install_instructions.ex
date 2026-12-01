@@ -113,7 +113,7 @@ defmodule AshAge.InstallInstructions do
 
           def up do
             create_age_graph("my_graph")
-            create_vertex_label("my_graph", "Entity")
+            create_vertex_label("my_graph", MyApp.Entity)
             create_edge_label("my_graph", "RELATES_TO")
             create_vertex_index("my_graph", "Entity", "tenant_id")
           end
@@ -123,7 +123,7 @@ defmodule AshAge.InstallInstructions do
           end
         end
 
-    Then run: mix ecto.migrate\
+    Define the resource below before running the migration.\
     """
   end
 
@@ -152,7 +152,9 @@ defmodule AshAge.InstallInstructions do
           actions do
             defaults [:read, :create, :update, :destroy]
           end
-        end\
+        end
+
+    Then run: mix ecto.migrate\
     """
   end
 

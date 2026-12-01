@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Exactly-once graph writes with ash_onetime
 
-AshAge upserts serialize concurrent conflict checks for the same label.
+AshAge upserts use a PostgreSQL unique index to arbitrate concurrent inserts of the same identity.
 An upsert still executes on each call and can update the stored vertex.
 [ash_onetime](https://hex.pm/packages/ash_onetime) records the admission
 and response for a request key, so retries replay that response without
