@@ -50,6 +50,7 @@ defmodule AshAge.Integration.EdgeCrudTest do
       defaults([:read])
 
       create :create do
+        primary?(true)
         accept([:name])
       end
 
