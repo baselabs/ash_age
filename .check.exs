@@ -11,6 +11,7 @@ reuse_spec = "reuse[charset-normalizer]==6.3.0"
      fix: "mix do spark.formatter + format"},
     {:credo, "mix credo --strict"},
     {:sobelow, "mix sobelow --exit low"},
+    {:hex_audit, "mix hex.audit"},
     {:ex_doc, "mix docs --warnings-as-errors", env: %{"MIX_ENV" => "dev"}},
     {:reuse, command: ["pipx", "run", "--spec", reuse_spec, "reuse", "lint", "-q"]}
   ]
