@@ -11,7 +11,9 @@ defmodule AshAge.Integration.RawCypherTest do
 
   alias Ash.Error.Changes.InvalidChanges
   alias Ash.Error.Unknown.UnknownError
+  alias AshAge.Cypher.Parameterized
   alias AshAge.Type.{Edge, Path, Vertex}
+  alias Ecto.Adapters.SQL
 
   test "RETURN n decodes to a Vertex (static/empty-params branch)" do
     with_graph(
@@ -235,18 +237,30 @@ defmodule AshAge.Integration.RawCypherTest do
     with_graph(
       graph,
       fn ->
-        exec(
-          ~s|ALTER TABLE itest_raw_write_constraint."Node" ADD CONSTRAINT reject_node CHECK (false)|
-        )
+        assert {:ok, _} = cypher_query(graph, "CREATE (n:Node) RETURN n")
+
+        exec("""
+        ALTER TABLE itest_raw_write_constraint."Node"
+        ADD CONSTRAINT empty_properties CHECK (properties = '{}'::ag_catalog.agtype)
+        """)
+
+        # SET checks the constraint on an existing vertex. CREATE in AGE 1.6
+        # can fail while PostgreSQL is resolving relation permission metadata
+        # for the constraint diagnostic, before it can emit SQLSTATE 23514.
+        cypher = "MATCH (n:Node) SET n.`id` = $id RETURN n"
+        params = %{"id" => "rejected property"}
+        {sql, pg_params} = Parameterized.build(graph, cypher, params, n: :agtype)
+
+        assert {:error, %Postgrex.Error{postgres: %{pg_code: "23514", code: :check_violation}}} =
+                 SQL.query(TestRepo, sql, pg_params, log: false, telemetry_event: false)
 
         assert {:error, %InvalidChanges{message: "violates a database check constraint"}} =
-                 AshAge.cypher(
-                   TestRepo,
-                   graph,
-                   "CREATE (n:Node) SET n.`id` = $id RETURN n",
-                   %{"id" => "private property"},
-                   n: :agtype
-                 )
+                 AshAge.cypher(TestRepo, graph, cypher, params, n: :agtype)
+
+        assert {:ok, [%{n: %Vertex{properties: properties}}]} =
+                 AshAge.cypher(TestRepo, graph, "MATCH (n:Node) RETURN n", %{}, n: :agtype)
+
+        assert properties == %{}
       end,
       vlabels: ["Node"]
     )
