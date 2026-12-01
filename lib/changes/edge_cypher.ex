@@ -93,6 +93,7 @@ defmodule AshAge.Changes.EdgeCypher do
   @doc false
   def scoped_write(resource, edge, changeset, fun) do
     dest = edge.destination
+    execution = Info.changeset_execution(resource, changeset)
 
     with true <- shared_storage?(resource, dest),
          {:ok, src_attr, src_value} <- attribute_scope(resource, changeset.to_tenant),
@@ -102,7 +103,7 @@ defmodule AshAge.Changes.EdgeCypher do
          {:ok, ^graph} <- endpoint_graph(dest, dest_tenant),
          {:ok, gucs} <- rls_settings(resource, src_value, dest, dest_value) do
       scope = {src_attr, dest_attr, src_value, dest_value}
-      with_rls_settings(Info.repo(resource), gucs, fn -> fun.(graph, scope) end)
+      with_rls_settings(execution, gucs, fn -> fun.(graph, scope, execution) end)
     else
       {:error, %TenantRequired{}} = error ->
         error
@@ -151,10 +152,15 @@ defmodule AshAge.Changes.EdgeCypher do
     end
   end
 
-  defp with_rls_settings(_repo, [], fun), do: fun.()
+  defp with_rls_settings(_execution, [], fun), do: fun.()
 
-  defp with_rls_settings(repo, [{guc, value} | settings], fun) do
-    AshAge.with_tenant_rls(repo, guc, value, fn -> with_rls_settings(repo, settings, fun) end)
+  defp with_rls_settings(execution, [{guc, value} | settings], fun) do
+    case DataLayer.rls_transaction(execution, guc, value, fn ->
+           with_rls_settings(execution, settings, fun)
+         end) do
+      {:ok, result} -> result
+      {:error, _} = error -> error
+    end
   end
 
   @doc false

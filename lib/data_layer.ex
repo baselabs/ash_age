@@ -305,9 +305,15 @@ defmodule AshAge.DataLayer do
   def resource_to_query(resource, _domain) do
     graph = Info.graph(resource)
     label = Info.label(resource)
-    repo = Info.repo(resource)
+    execution = Info.execution(resource)
 
-    %AshAge.Query{resource: resource, graph: graph, label: label, repo: repo}
+    %AshAge.Query{
+      resource: resource,
+      graph: graph,
+      label: label,
+      repo: execution.repo,
+      timeout: execution.timeout
+    }
   end
 
   @impl true
@@ -319,13 +325,21 @@ defmodule AshAge.DataLayer do
   end
 
   @impl true
-  def set_context(_resource, %AshAge.Query{} = query, context) do
+  def set_context(resource, %AshAge.Query{} = query, context) do
     # Captures the raw query tenant for RLS on reads, for every multitenancy
     # strategy (set_tenant/3 does not fire for :attribute). It changes nothing
     # unless the resource declares rls_guc. A custom `Ash.ToTenant` or
     # `parse_attribute` that changes the tenant's string form makes the read GUC
     # differ from the stored property, so RLS returns no rows rather than leaking.
-    {:ok, %{query | tenant: get_in(context, [:private, :tenant])}}
+    execution = Info.execution(resource, context)
+
+    {:ok,
+     %{
+       query
+       | repo: execution.repo,
+         timeout: execution.timeout,
+         tenant: context[:private][:tenant]
+     }}
   end
 
   @impl true
@@ -339,7 +353,7 @@ defmodule AshAge.DataLayer do
   defp do_run_query(query, resource) do
     Telemetry.span(:read, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query.repo, fn -> run_query_body(query, resource) end)
+        with_rls(resource, query.tenant, query, fn -> run_query_body(query, resource) end)
         |> unwrap_rls(resource)
 
       {result,
@@ -356,11 +370,11 @@ defmodule AshAge.DataLayer do
 
     result =
       if map_size(params) > 0 do
-        build_and_query(query.repo, query.graph, cypher, params, :read)
+        build_and_query(query, query.graph, cypher, params, :read)
       else
         # static build has no params — nothing to encode, no rescue needed
         {sql, pg_params} = Parameterized.build_static(query.graph, cypher)
-        execute_query(query.repo, sql, pg_params, :read)
+        execute_query(query, sql, pg_params, :read)
       end
 
     case result do
@@ -413,7 +427,7 @@ defmodule AshAge.DataLayer do
   defp do_run_aggregate_query(query, aggregates, resource) do
     Telemetry.span(:aggregate, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query.repo, fn ->
+        with_rls(resource, query.tenant, query, fn ->
           run_aggregate_query_body(query, aggregates, resource)
         end)
         |> unwrap_rls(resource)
@@ -451,7 +465,7 @@ defmodule AshAge.DataLayer do
     with :ok <- aggregate_field_rangeable?(resource, agg) do
       {cypher, params} = AshAge.Query.aggregate_cypher(query, agg, label)
 
-      case build_and_query(query.repo, query.graph, cypher, params, :read, agg: :agtype) do
+      case build_and_query(query, query.graph, cypher, params, :read, agg: :agtype) do
         {:ok, %{rows: [[val_text]]}} ->
           {:ok, decode_aggregate(agg, Agtype.decode(val_text), resource)}
 
@@ -501,36 +515,34 @@ defmodule AshAge.DataLayer do
   def create(resource, changeset) do
     Telemetry.span(:create, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, Map.get(changeset, :to_tenant), Info.repo(resource), fn ->
-          do_create(resource, changeset)
+        with_changeset_rls(resource, changeset, fn execution ->
+          do_create(resource, changeset, execution)
         end)
-        |> unwrap_rls(resource)
 
       {result,
        %{tenant?: tenant?(changeset), result: Telemetry.result_tag(result), rls?: rls?(resource)}}
     end)
   end
 
-  defp do_create(resource, changeset) do
+  defp do_create(resource, changeset, execution) do
     case write_graph(resource, changeset) do
       {:ok, graph} ->
-        repo = Info.repo(resource)
         label = validated_label(resource)
 
         props = changeset_to_properties(resource, changeset)
 
-        create_vertex(resource, repo, label, graph, props)
+        create_vertex(resource, execution, label, graph, props)
 
       {:error, :tenant_required} ->
         {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
-  defp create_vertex(resource, repo, label, graph, props) do
+  defp create_vertex(resource, execution, label, graph, props) do
     cypher = create_cypher(label, props)
 
     with {:ok, {sql, bindings}} <- prepare_write(resource, graph, cypher, props, props) do
-      execute_vertex_create(resource, repo, sql, bindings)
+      execute_vertex_create(resource, execution, sql, bindings)
     end
   end
 
@@ -606,22 +618,28 @@ defmodule AshAge.DataLayer do
   # An empty batch (e.g. a fully filtered stream) writes nothing and touches no DB,
   # so it has nothing to scope: it bypasses with_rls and returns `:ok` rather than
   # the blank-tenant error. It is the only callback that skips with_rls.
-  defp run_bulk_create(resource, [] = entries, opts),
-    do: bulk_create_body(resource, entries, opts)
+  defp run_bulk_create(_resource, [], _opts), do: :ok
 
   # Non-empty batch: identical with_rls wrap shape as the other four callbacks.
-  defp run_bulk_create(resource, entries, opts) do
-    with_rls(resource, bulk_tenant(entries), Info.repo(resource), fn ->
-      bulk_create_body(resource, entries, opts)
-    end)
-    |> unwrap_rls(resource)
+  defp run_bulk_create(resource, [{first, _} | _] = entries, opts) do
+    execution = Info.changeset_execution(resource, first)
+
+    if Enum.all?(entries, fn {cs, _} -> Info.changeset_execution(resource, cs) == execution end) do
+      with_rls(resource, bulk_tenant(entries), execution, fn ->
+        bulk_create_body(resource, entries, opts, execution)
+      end)
+      |> unwrap_rls(resource)
+    else
+      {:error,
+       CreateFailed.exception(resource: resource, reason: "bulk create requires one repo and timeout")}
+    end
   end
 
-  defp bulk_create_body(resource, entries, opts) do
+  defp bulk_create_body(resource, entries, opts, execution) do
     case bulk_graph(resource, entries) do
       {:ok, graph} ->
         if same_write_graph?(resource, graph, entries) and same_rls_tenant?(resource, entries) do
-          do_bulk_create(resource, graph, entries, opts)
+          do_bulk_create(resource, graph, entries, opts, execution)
         else
           {:error,
            CreateFailed.exception(
@@ -657,10 +675,9 @@ defmodule AshAge.DataLayer do
   def update(resource, changeset) do
     Telemetry.span(:update, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, Map.get(changeset, :to_tenant), Info.repo(resource), fn ->
-          do_update(resource, changeset)
+        with_changeset_rls(resource, changeset, fn execution ->
+          do_update(resource, changeset, execution)
         end)
-        |> unwrap_rls(resource)
 
       {result,
        %{
@@ -672,19 +689,19 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp do_update(resource, changeset) do
+  defp do_update(resource, changeset, execution) do
     case write_graph(resource, changeset) do
       {:ok, graph} ->
         label = validated_label(resource)
         changed_attrs = changeset_to_properties(resource, changeset)
-        update_vertex(resource, changeset, label, graph, changed_attrs)
+        update_vertex(resource, changeset, execution, label, graph, changed_attrs)
 
       {:error, :tenant_required} ->
         {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
-  defp update_vertex(resource, changeset, label, graph, changed_attrs) do
+  defp update_vertex(resource, changeset, execution, label, graph, changed_attrs) do
     plain_set = set_clauses(changed_attrs)
 
     # Match on the resource's full primary key (composite or non-:id supported).
@@ -705,7 +722,7 @@ defmodule AshAge.DataLayer do
             set_str = combine_set_clauses(plain_set, atomic_clauses)
 
             emit_update_cypher(
-              resource,
+              {resource, execution},
               graph,
               label,
               pk,
@@ -732,7 +749,7 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp emit_update_cypher(resource, graph, label, pk, where, set, params, changed_attrs) do
+  defp emit_update_cypher({resource, execution}, graph, label, pk, where, set, params, changed_attrs) do
     write = if set == "", do: "", else: "SET #{set}"
 
     cypher = """
@@ -746,7 +763,7 @@ defmodule AshAge.DataLayer do
       decode_update_result(
         resource,
         redacted_filter(pk),
-        execute_query(Info.repo(resource), sql, bindings, {:write, resource})
+        execute_query(execution, sql, bindings, {:write, resource})
       )
     end
   end
@@ -809,10 +826,9 @@ defmodule AshAge.DataLayer do
   def destroy(resource, changeset) do
     Telemetry.span(:destroy, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, Map.get(changeset, :to_tenant), Info.repo(resource), fn ->
-          do_destroy(resource, changeset)
+        with_changeset_rls(resource, changeset, fn execution ->
+          do_destroy(resource, changeset, execution)
         end)
-        |> unwrap_rls(resource)
 
       {result,
        %{
@@ -824,10 +840,9 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp do_destroy(resource, changeset) do
+  defp do_destroy(resource, changeset, execution) do
     case write_graph(resource, changeset) do
       {:ok, graph} ->
-        repo = Info.repo(resource)
         label = validated_label(resource)
 
         pk = pk_pairs(resource, changeset)
@@ -850,7 +865,7 @@ defmodule AshAge.DataLayer do
             decode_destroy_result(
               resource,
               redacted_filter(pk),
-              build_and_query(repo, graph, cypher, params, :write, n: :agtype)
+              build_and_query(execution, graph, cypher, params, :write, n: :agtype)
             )
 
           {:error, _} ->
@@ -869,13 +884,10 @@ defmodule AshAge.DataLayer do
   @impl true
   def upsert(resource, changeset, identity_fields, identity) do
     Telemetry.span(:upsert, %{resource: resource, multitenancy: strategy(resource)}, fn ->
-      repo = Info.repo(resource)
-
       result =
-        with_rls(resource, changeset.to_tenant, repo, fn ->
-          do_upsert(resource, changeset, identity_fields, identity)
+        with_changeset_rls(resource, changeset, fn execution ->
+          do_upsert(resource, changeset, identity_fields, identity, execution)
         end)
-        |> unwrap_rls(resource)
 
       {result,
        %{
@@ -887,16 +899,15 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp do_upsert(resource, changeset, fields, identity) do
-    repo = Info.repo(resource)
+  defp do_upsert(resource, changeset, fields, identity, execution) do
     label = validated_label(resource)
     entry = {changeset, changeset_to_properties(resource, changeset)}
     opts = %{upsert_keys: fields, identity: identity}
 
     with {:ok, graph} <- write_graph(resource, changeset),
          {:ok, prepared} <- prepare_upsert(resource, graph, label, entry, opts) do
-      in_write_transaction(repo, fn ->
-        run_upsert(repo, resource, changeset, prepared, 3)
+      in_write_transaction(execution, fn ->
+        run_upsert(execution, resource, changeset, prepared, 3)
       end)
     else
       {:error, :tenant_required} -> {:error, TenantRequired.exception(resource: resource)}
@@ -1261,7 +1272,9 @@ defmodule AshAge.DataLayer do
   end
 
   @impl true
-  def destroy_query(query, _changeset, resource, opts) do
+  def destroy_query(query, changeset, resource, opts) do
+    query = put_changeset_execution(query, resource, changeset)
+
     case validate_expression(query) do
       {:error, _} = e -> rejected_span(:destroy, resource, e)
       :ok -> do_destroy_query(query, resource, opts)
@@ -1271,7 +1284,7 @@ defmodule AshAge.DataLayer do
   defp do_destroy_query(query, resource, opts) do
     Telemetry.span(:destroy, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query.repo, fn ->
+        with_rls(resource, query.tenant, query, fn ->
           destroy_query_body(query, resource, opts)
         end)
         |> unwrap_rls(resource)
@@ -1290,7 +1303,7 @@ defmodule AshAge.DataLayer do
     return_records? = Map.get(opts, :return_records?, false)
     {cypher, params} = AshAge.Query.delete_cypher(query, label, return_records?)
 
-    case build_and_query(query.repo, query.graph, cypher, params, :write, n: :agtype) do
+    case build_and_query(query, query.graph, cypher, params, :write, n: :agtype) do
       {:ok, %{rows: rows}} when return_records? -> {:ok, decode_records(resource, rows)}
       {:ok, _} -> :ok
       {:error, _} = error -> error
@@ -1300,16 +1313,25 @@ defmodule AshAge.DataLayer do
   # Ash adds the mutation and tenant filters to the query before dispatch.
   @impl true
   def update_query(query, changeset, resource, opts) do
+    query = put_changeset_execution(query, resource, changeset)
+
     case validate_expression(query) do
       {:error, _} = e -> rejected_span(:update_query, resource, e)
       :ok -> do_update_query(query, changeset, resource, opts)
     end
   end
 
+  defp put_changeset_execution(query, _resource, nil), do: query
+
+  defp put_changeset_execution(query, resource, changeset) do
+    execution = Info.changeset_execution(resource, changeset, query)
+    %{query | repo: execution.repo, timeout: execution.timeout}
+  end
+
   defp do_update_query(query, changeset, resource, opts) do
     Telemetry.span(:update_query, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       result =
-        with_rls(resource, query.tenant, query.repo, fn ->
+        with_rls(resource, query.tenant, query, fn ->
           update_query_body(query, changeset, resource, opts)
         end)
         |> unwrap_rls(resource)
@@ -1325,15 +1347,13 @@ defmodule AshAge.DataLayer do
   end
 
   @impl true
-  def update_many(resource, changesets, opts) do
+  def update_many(_resource, [], _opts), do: :ok
+
+  def update_many(resource, [first | _] = changesets, opts) do
     Telemetry.span(:update_many, %{resource: resource, multitenancy: strategy(resource)}, fn ->
       tenant = opts[:tenant]
-
-      result =
-        with_rls(resource, tenant, Info.repo(resource), fn ->
-          update_many_body(resource, changesets, opts, tenant)
-        end)
-        |> unwrap_rls(resource)
+      execution = Info.changeset_execution(resource, first)
+      result = run_update_many(resource, changesets, opts, tenant, execution)
 
       # `atomic?` is true when ANY changeset in the batch carried an expr-based
       # atomic (vs plain attribute sets). Value-free: a boolean over the change
@@ -1351,6 +1371,18 @@ defmodule AshAge.DataLayer do
   end
 
   # Each group builds a query from its shared filter, tenant, and primary keys.
+  defp run_update_many(resource, changesets, opts, tenant, execution) do
+    if Enum.all?(changesets, &(Info.changeset_execution(resource, &1) == execution)) do
+      with_rls(resource, tenant, execution, fn ->
+        update_many_body(resource, changesets, Map.put(opts, :execution, execution), tenant)
+      end)
+      |> unwrap_rls(resource)
+    else
+      {:error,
+       UpdateFailed.exception(resource: resource, reason: "bulk update requires one repo and timeout")}
+    end
+  end
+
   defp update_many_body(resource, changesets, opts, tenant) do
     label = validated_label(resource)
 
@@ -1412,7 +1444,8 @@ defmodule AshAge.DataLayer do
       resource: resource,
       graph: graph,
       label: label,
-      repo: Info.repo(resource),
+      repo: opts.execution.repo,
+      timeout: opts.execution.timeout,
       tenant: tenant
     }
 
@@ -1699,7 +1732,7 @@ defmodule AshAge.DataLayer do
 
     args = [to_string(query.graph), Identity.index_name(resource, nil), label]
 
-    case execute_query(query.repo, sql, args, :read) do
+    case execute_query(query, sql, args, :read) do
       {:ok, %{rows: [[true]]}} ->
         :ok
 
@@ -1714,7 +1747,7 @@ defmodule AshAge.DataLayer do
   defp precheck_no_duplicate_pk(query, label, pk_fields, resource) do
     {check_cypher, check_params} = AshAge.Query.duplicate_pk_cypher(query, label, pk_fields)
 
-    case build_and_query(query.repo, query.graph, check_cypher, check_params, :read) do
+    case build_and_query(query, query.graph, check_cypher, check_params, :read) do
       {:ok, %{rows: []}} ->
         :ok
 
@@ -1750,7 +1783,7 @@ defmodule AshAge.DataLayer do
     where_params = Map.drop(where_params, Map.keys(changed_attrs))
     params = changed_attrs |> Map.merge(where_params) |> Map.merge(atomic_params)
 
-    case build_and_query(query.repo, query.graph, cypher, params, {:write, resource}, n: :agtype) do
+    case build_and_query(query, query.graph, cypher, params, {:write, resource}, n: :agtype) do
       {:ok, %{rows: rows}} ->
         modifying =
           Map.keys(changeset.attributes) ++
@@ -1810,13 +1843,25 @@ defmodule AshAge.DataLayer do
   # === Transaction Support ===
 
   @impl true
-  def transaction(resource, fun, _timeout \\ nil, _reason \\ nil) do
-    run_transaction(Info.repo(resource), fun)
+  def transaction(resource, fun, timeout \\ nil, reason \\ %{type: :custom, metadata: %{}}) do
+    context = %{data_layer: reason[:data_layer_context]}
+    execution = Info.execution(resource, context)
+    execution = %{execution | timeout: timeout || execution.timeout}
+
+    Info.with_transaction_execution(resource, execution, fn ->
+      run_transaction(execution, fn ->
+        if function_exported?(execution.repo, :on_transaction_begin, 1) do
+          execution.repo.on_transaction_begin(reason)
+        end
+
+        fun.()
+      end)
+    end)
   end
 
   @impl true
   def in_transaction?(resource) do
-    repo = Info.repo(resource)
+    %{repo: repo} = Info.execution(resource)
     repo.in_transaction?()
   rescue
     error in RuntimeError ->
@@ -1825,7 +1870,7 @@ defmodule AshAge.DataLayer do
 
   @impl true
   def rollback(resource, value) do
-    repo = Info.repo(resource)
+    %{repo: repo} = Info.execution(resource)
     repo.rollback(value)
   end
 
@@ -2146,7 +2191,13 @@ defmodule AshAge.DataLayer do
   # The data layer builds SQL with Parameterized and supplies values as bindings.
   # Fixed catalog queries and the RLS GUC update also bind their values.
   # sobelow_skip ["SQL.Query"]
-  def execute_query(repo, sql, params, kind, opts \\ []) do
+  def execute_query(repo, sql, params, kind, opts \\ [])
+
+  def execute_query(%{repo: repo, timeout: timeout}, sql, params, kind, opts) do
+    execute_query(repo, sql, params, kind, opts ++ timeout_options(timeout))
+  end
+
+  def execute_query(repo, sql, params, kind, opts) do
     case SQL.query(repo, sql, params, [log: false, telemetry_event: false] ++ opts) do
       {:ok, _} = result -> result
       {:error, error} -> {:error, normalize_db_error(error, kind)}
@@ -2170,8 +2221,11 @@ defmodule AshAge.DataLayer do
     |> Ash.Error.to_error_class()
   end
 
-  defp run_transaction(repo, fun) do
-    case repo.transaction(fun) do
+  defp timeout_options(nil), do: []
+  defp timeout_options(timeout), do: [timeout: timeout]
+
+  defp run_transaction(%{repo: repo, timeout: timeout}, fun) do
+    case repo.transaction(fun, timeout_options(timeout)) do
       {:error, %module{} = error} when module in @driver_errors ->
         {:error, normalize_db_error(error, :write)}
 
@@ -2191,11 +2245,11 @@ defmodule AshAge.DataLayer do
       {:error, normalize_db_error(reason, :write)}
   end
 
-  defp in_write_transaction(repo, operation) do
+  defp in_write_transaction(%{repo: repo} = execution, operation) do
     if repo.in_transaction?() do
       operation.()
     else
-      run_transaction(repo, fn -> rollback_on_error(repo, operation.()) end)
+      run_transaction(execution, fn -> rollback_on_error(repo, operation.()) end)
       |> case do
         {:ok, result} -> result
         {:error, _} = error -> error
@@ -2281,14 +2335,6 @@ defmodule AshAge.DataLayer do
   @doc false
   def serialize_value(value, type), do: Cast.serialize_value(value, type)
 
-  # Resolves the AGE graph for a bulk batch. An empty batch has no changeset to
-  # read `to_tenant` from, so there is nothing to write and the base graph is
-  # harmless (do_bulk_create short-circuits on empty). A non-empty batch resolves
-  # via write_graph/2 off the first changeset — Ash batches by tenant, so all
-  # changesets in a batch share the same tenant/graph, and this reuses the exact
-  # fail-closed nil-:context-tenant path single-create uses.
-  defp bulk_graph(resource, []), do: {:ok, Info.graph(resource)}
-
   defp bulk_graph(resource, [{changeset, _props} | _]), do: write_graph(resource, changeset)
 
   # Defensive same-graph assertion for :context batches: Ash batches by tenant,
@@ -2304,21 +2350,17 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp do_bulk_create(_resource, _graph, [], _opts), do: :ok
-
-  defp do_bulk_create(resource, graph, entries, %{upsert?: true} = opts) do
-    repo = Info.repo(resource)
+  defp do_bulk_create(resource, graph, entries, %{upsert?: true} = opts, execution) do
     label = validated_label(resource)
 
     with {:ok, prepared} <- prepare_bulk_upserts(resource, graph, label, entries, opts) do
-      in_write_transaction(repo, fn ->
-        run_bulk_upserts(repo, resource, prepared, opts)
+      in_write_transaction(execution, fn ->
+        run_bulk_upserts(execution, resource, prepared, opts)
       end)
     end
   end
 
-  defp do_bulk_create(resource, graph, entries, opts) do
-    repo = Info.repo(resource)
+  defp do_bulk_create(resource, graph, entries, opts, execution) do
     label = validated_label(resource)
     return_records? = Map.get(opts, :return_records?, false)
 
@@ -2328,7 +2370,7 @@ defmodule AshAge.DataLayer do
     # stamped with the changeset's bulk_create_index for Ash's record→changeset
     # mapping.
     with {:ok, groups} <- prepare_bulk_groups(resource, graph, label, group_bulk_entries(entries)) do
-      run_bulk_groups(resource, repo, groups, return_records?)
+      run_bulk_groups(resource, execution, groups, return_records?)
     end
   end
 
@@ -2504,8 +2546,19 @@ defmodule AshAge.DataLayer do
     |> Enum.map(fn {keys, entries} -> {keys, Enum.map(entries, fn {_cs, props} -> props end)} end)
   end
 
+  defp with_changeset_rls(resource, changeset, fun) do
+    execution = Info.changeset_execution(resource, changeset)
+
+    with_rls(resource, changeset.to_tenant, execution, fn -> fun.(execution) end)
+    |> unwrap_rls(resource)
+  end
+
   @doc false
-  def with_rls(resource, tenant, repo, fun) do
+  def with_rls(resource, tenant, repo, fun) when is_atom(repo) do
+    with_rls(resource, tenant, %{repo: repo, timeout: nil}, fun)
+  end
+
+  def with_rls(resource, tenant, execution, fun) do
     case Info.rls_guc(resource) do
       nil ->
         {:ok, fun.()}
@@ -2514,7 +2567,7 @@ defmodule AshAge.DataLayer do
         {:error, :rls_tenant_required}
 
       guc ->
-        rls_transaction(repo, guc, tenant, fn -> rollback_on_error(repo, fun.()) end)
+        rls_transaction(execution, guc, tenant, fn -> rollback_on_error(execution.repo, fun.()) end)
     end
   end
 
@@ -2522,10 +2575,14 @@ defmodule AshAge.DataLayer do
   defp rollback_on_error(_repo, result), do: result
 
   @doc false
-  def rls_transaction(repo, guc, tenant, fun) do
-    run_transaction(repo, fn ->
+  def rls_transaction(repo, guc, tenant, fun) when is_atom(repo) do
+    rls_transaction(%{repo: repo, timeout: nil}, guc, tenant, fun)
+  end
+
+  def rls_transaction(%{repo: repo} = execution, guc, tenant, fun) do
+    run_transaction(execution, fn ->
       case execute_query(
-             repo,
+             execution,
              "SELECT set_config($1, $2, true)",
              [guc, to_string(tenant)],
              :setup

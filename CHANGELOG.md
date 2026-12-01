@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Honor `context.data_layer.repo` and `context.data_layer.timeout` for graph queries,
+  mutations, and edge hooks. Changeset and transaction timeouts are passed to Ecto.
+  The selected transaction repo handles detection and rollback and receives the Ash
+  transaction reason if it defines `on_transaction_begin/1`.
+
 - Dump and load typed graph properties with Ash's storage callbacks, including filter values,
   keys, edge arguments, arrays, and composite types. Existing scalar booleans, integers, floats,
   strings, atoms, enums, case-insensitive strings, decimals, canonical UUIDs, and tagged binary

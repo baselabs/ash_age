@@ -23,7 +23,6 @@ defmodule AshAge.Changes.DestroyEdge do
   alias Ash.Error.Changes.StaleRecord
   alias AshAge.Changes.EdgeCypher
   alias AshAge.DataLayer
-  alias AshAge.DataLayer.Info
   alias AshAge.Migration
   alias AshAge.Telemetry
 
@@ -57,19 +56,19 @@ defmodule AshAge.Changes.DestroyEdge do
 
   # Removes one edge per destination id, halting (and returning the error so Ash
   # rolls the vertex back) on the first failed or 0-row delete.
-  defp destroy_all(record, dest_ids, resource, edge, graph, src_key, tenant) do
+  defp destroy_all(record, dest_ids, resource, edge, storage, src_key, tenant) do
     Enum.reduce_while(dest_ids, {:ok, record}, fn dest_id, {:ok, rec} ->
-      case destroy_one(resource, edge, graph, src_key, dest_id, tenant) do
+      case destroy_one(resource, edge, storage, src_key, dest_id, tenant) do
         {:ok, _} -> {:cont, {:ok, rec}}
         {:error, _} = err -> {:halt, err}
       end
     end)
   end
 
-  defp destroy_one(resource, edge, graph, src_key, dest_id, tenant) do
+  defp destroy_one(resource, edge, {graph, execution}, src_key, dest_id, tenant) do
     {cypher, params} = build_destroy(resource, edge, src_key, dest_id, tenant)
 
-    case DataLayer.build_and_query(Info.repo(resource), graph, cypher, params, :write, r: :agtype) do
+    case DataLayer.build_and_query(execution, graph, cypher, params, :write, r: :agtype) do
       {:ok, %{num_rows: n}} when n >= 1 ->
         {:ok, :destroyed}
 
@@ -119,10 +118,10 @@ defmodule AshAge.Changes.DestroyEdge do
   defp destroy_with_targets(_changeset, record, _resource, _edge, []), do: {:ok, record}
 
   defp destroy_with_targets(changeset, record, resource, edge, dest_ids) do
-    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant ->
+    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant, execution ->
       src_key = EdgeCypher.source_key(resource, record)
       dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
-      destroy_all(record, dest_ids, resource, edge, graph, src_key, tenant)
+      destroy_all(record, dest_ids, resource, edge, {graph, execution}, src_key, tenant)
     end)
   end
 end

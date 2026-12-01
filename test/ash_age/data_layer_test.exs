@@ -103,6 +103,18 @@ defmodule AshAge.DataLayerTest do
              end)
   end
 
+  test "data-layer context selects the query repo and timeout" do
+    query = DataLayer.resource_to_query(NoRlsResource, nil)
+
+    assert {:ok, %{repo: AshAge.TestRepo, timeout: nil}} =
+             DataLayer.set_context(NoRlsResource, query, %{})
+
+    context = %{data_layer: %{repo: __MODULE__, timeout: 2_000}}
+
+    assert {:ok, %{repo: __MODULE__, timeout: 2_000}} =
+             DataLayer.set_context(NoRlsResource, query, context)
+  end
+
   describe "set_clauses/1" do
     test "builds n.key = $key fragments with parameterized values" do
       assert DataLayer.set_clauses(%{"name" => "x", "age" => 1}) in [

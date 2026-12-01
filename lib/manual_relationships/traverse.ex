@@ -125,12 +125,12 @@ defmodule AshAge.ManualRelationships.Traverse do
       }
 
       {cypher, params} = build_traverse(spec)
-      repo = Info.repo(source)
+      execution = Info.execution(source, Map.get(context, :source_context))
 
       result =
-        DataLayer.with_rls(source, context.tenant, repo, fn ->
+        DataLayer.with_rls(source, context.tenant, execution, fn ->
           DataLayer.build_and_query(
-            repo,
+            execution,
             graph,
             cypher,
             params,
@@ -406,8 +406,12 @@ defmodule AshAge.ManualRelationships.Traverse do
     %{query: query, actor: actor, authorize?: authorize?, domain: domain, tenant: tenant} =
       context
 
+    source_options = get_in(Map.get(context, :source_context) || %{}, [:data_layer]) || %{}
+    destination_options = query.context[:data_layer] || %{}
+
     scoped_query =
       query
+      |> Ash.Query.set_context(%{data_layer: Map.merge(source_options, destination_options)})
       |> Ash.Query.unset([:limit, :offset, :page])
       |> Ash.Query.ensure_selected(pkey)
       |> Ash.Query.do_filter(candidate_filter(pkey, Map.keys(sources_by_destination)))

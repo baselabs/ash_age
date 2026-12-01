@@ -5,7 +5,16 @@ defmodule AshAge.Integration.KeywordAttrTest do
   @moduledoc false
   use AshAge.DataCase, async: false
   require Ash.Query
+  alias AshAge.DataLayer
+
   @moduletag :integration
+
+  defmodule AlternateRepo do
+    @moduledoc false
+    use Ecto.Repo, otp_app: :ash_age, adapter: Ecto.Adapters.Postgres
+
+    def on_transaction_begin(reason), do: send(self(), {:transaction_started, reason})
+  end
 
   defmodule State do
     use Ash.Type.Enum, values: [:open, :closed]
@@ -213,6 +222,58 @@ defmodule AshAge.Integration.KeywordAttrTest do
       # One row for that PK, not two.
       assert [%{score: 11}] = Item |> Ash.Query.filter(key == 1) |> Ash.read!()
     end)
+  end
+
+  test "a selected repo owns the transaction, scoped reads, edge hooks, and rollback" do
+    config = Keyword.drop(TestRepo.config(), [:name, :pool, :pool_count])
+    start_supervised!({AlternateRepo, config})
+
+    with_graph("itest_kw", fn ->
+      context = %{data_layer: %{repo: AlternateRepo, timeout: 5_000}}
+      reason = %{type: :custom, metadata: %{}, data_layer_context: context.data_layer}
+
+      assert {:error, :finished} =
+               DataLayer.transaction(Item, fn -> check_selected_repo(context) end, 6_000, reason)
+
+      assert_receive {:transaction_started, ^reason}
+      refute DataLayer.in_transaction?(Item)
+      assert Ash.read!(Item) == []
+    end)
+  end
+
+  defp check_selected_repo(context) do
+    assert AlternateRepo.in_transaction?()
+    assert DataLayer.in_transaction?(Item)
+    refute TestRepo.in_transaction?()
+
+    one = create_with_context(1, context)
+    two = create_with_context(2, context)
+    query = Item |> Ash.Query.set_context(context) |> Ash.Query.filter(key == 1)
+
+    assert %{key: 1} = Ash.read_one!(query)
+
+    one
+    |> Ash.Changeset.for_update(:link, %{to_count: two.key, label: "kin"})
+    |> Ash.Changeset.set_context(context)
+    |> Ash.update!()
+
+    assert {:ok, [%{count: 1}]} =
+             AshAge.cypher(
+               AlternateRepo,
+               :itest_kw,
+               "MATCH (:Item)-[r:REL]->(:Item) RETURN count(r)",
+               %{},
+               count: :agtype
+             )
+
+    DataLayer.rollback(Item, :finished)
+  end
+
+  defp create_with_context(key, context) do
+    Item
+    |> Ash.Changeset.for_create(:create, %{key: key})
+    |> Ash.Changeset.set_context(context)
+    |> Ash.create!()
   end
 
   defp kin_counts(pk) do

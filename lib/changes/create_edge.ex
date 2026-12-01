@@ -82,10 +82,10 @@ defmodule AshAge.Changes.CreateEdge do
   defp write_edges(_changeset, record, _resource, _edge, [], _props), do: {:ok, record}
 
   defp write_edges(changeset, record, resource, edge, dest_ids, props) do
-    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant ->
+    EdgeCypher.scoped_write(resource, edge, changeset, fn graph, tenant, execution ->
       src_key = EdgeCypher.source_key(resource, record)
       dest_ids = EdgeCypher.serialize_destination_ids(edge.destination, dest_ids)
-      create_all(record, dest_ids, resource, edge, graph, src_key, props, tenant)
+      create_all(record, dest_ids, resource, edge, {graph, execution}, src_key, props, tenant)
     end)
   end
 
@@ -102,19 +102,19 @@ defmodule AshAge.Changes.CreateEdge do
 
   # Writes one edge per destination id, halting (and returning the error so Ash
   # rolls the vertex back) on the first failed or 0-row write.
-  defp create_all(record, dest_ids, resource, edge, graph, src_key, props, tenant) do
+  defp create_all(record, dest_ids, resource, edge, storage, src_key, props, tenant) do
     Enum.reduce_while(dest_ids, {:ok, record}, fn dest_id, {:ok, rec} ->
-      case create_one(resource, edge, graph, src_key, dest_id, props, tenant) do
+      case create_one(resource, edge, storage, src_key, dest_id, props, tenant) do
         {:ok, _} -> {:cont, {:ok, rec}}
         {:error, _} = err -> {:halt, err}
       end
     end)
   end
 
-  defp create_one(resource, edge, graph, src_key, dest_id, props, tenant) do
+  defp create_one(resource, edge, {graph, execution}, src_key, dest_id, props, tenant) do
     {cypher, params} = build_create(resource, edge, src_key, dest_id, props, tenant)
 
-    case DataLayer.build_and_query(Info.repo(resource), graph, cypher, params, :write, e: :agtype) do
+    case DataLayer.build_and_query(execution, graph, cypher, params, :write, e: :agtype) do
       {:ok, %{num_rows: n}} when n >= 1 ->
         {:ok, :created}
 
@@ -193,7 +193,7 @@ defmodule AshAge.Changes.CreateEdge do
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Enum.reduce_while({:ok, %{}}, fn {key, value}, {:ok, acc} ->
       # {type, constraints} spec — the guard and the encoder resolve the
-      # storage class with the SAME inputs the compile-time verifier (R4)
+      # storage class with the SAME inputs the compile-time verifier
       # uses, so a declared argument can never verify one way and store
       # another. An undeclared (set_argument-injected) key has no spec:
       # {nil, []} → binary_storage? false → fail-closed halt.

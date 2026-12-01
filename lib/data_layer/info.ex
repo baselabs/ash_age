@@ -18,6 +18,36 @@ defmodule AshAge.DataLayer.Info do
   @spec repo(Ash.Resource.t()) :: module() | nil
   def repo(resource), do: Extension.get_opt(resource, [:age], :repo)
 
+  @doc false
+  def execution(resource, context \\ %{}, default \\ nil) do
+    default = default || Process.get({__MODULE__, resource}) || %{repo: repo(resource), timeout: nil}
+    options = context[:data_layer]
+    action_timeout = get_in(context || %{}, [:action, Access.key(:timeout)])
+
+    %{
+      repo: options[:repo] || default.repo,
+      timeout: options[:timeout] || action_timeout || default.timeout
+    }
+  end
+
+  @doc false
+  def changeset_execution(resource, changeset, default \\ nil) do
+    execution = execution(resource, Map.get(changeset, :context), default)
+    %{execution | timeout: Map.get(changeset, :timeout) || execution.timeout}
+  end
+
+  @doc false
+  def with_transaction_execution(resource, execution, fun) do
+    key = {__MODULE__, resource}
+    previous = Process.put(key, execution)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(key, previous), else: Process.delete(key)
+    end
+  end
+
   @doc "Gets the label for a resource."
   @spec label(Ash.Resource.t()) :: atom() | String.t()
   def label(resource) do

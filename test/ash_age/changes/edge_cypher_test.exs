@@ -127,7 +127,7 @@ defmodule AshAge.Changes.EdgeCypherTest do
         |> Ash.Changeset.set_tenant("org-acme")
 
       assert {:ok, {clause, params}} =
-               EdgeCypher.scoped_write(TenantSrc, edge, changeset, fn _graph, scope ->
+               EdgeCypher.scoped_write(TenantSrc, edge, changeset, fn _graph, scope, _execution ->
                  {:ok, EdgeCypher.tenant_where(scope)}
                end)
 
@@ -139,7 +139,7 @@ defmodule AshAge.Changes.EdgeCypherTest do
       changeset = Ash.Changeset.for_create(TenantSrc, :create, %{})
 
       assert {:error, %Ash.Error.Invalid.TenantRequired{resource: TenantSrc}} =
-               EdgeCypher.scoped_write(TenantSrc, @tenant_edge, changeset, fn _, _ ->
+               EdgeCypher.scoped_write(TenantSrc, @tenant_edge, changeset, fn _, _, _ ->
                  flunk("a scoped write requires a tenant")
                end)
     end
