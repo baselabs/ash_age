@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer.Transformers.ValidateGraph do
   @moduledoc false
   # Internal DSL-compile transformer: validates the graph name is a valid AGE

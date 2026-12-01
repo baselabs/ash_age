@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule Mix.Tasks.AshAge.Gen.Migration do
   @shortdoc "Generates an AGE migration"
 
@@ -30,6 +33,8 @@ defmodule Mix.Tasks.AshAge.Gen.Migration do
   import Mix.Ecto
 
   @impl Mix.Task
+  # The operator supplies one validated migration name to this local Mix task.
+  # sobelow_skip ["DOS.ModuleConcat"]
   def run(args) do
     no_umbrella!("ash_age.gen.migration")
 

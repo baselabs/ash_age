@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 # `Postgrex.Types.define/3` itself defines the module named in its first argument
 # (via `Module.create`), so it must be called at the top level — NOT wrapped in a
 # `defmodule AshAge.TestPostgrexTypes`, which would collide with the module the macro

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # ash_age usage rules
 
 _An Ash DataLayer for Apache AGE graph database._

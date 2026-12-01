@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.NoMergeTest do
   @moduledoc """
   End-to-end tripwire for AGENTS.md rule 2: AGE MERGE has catastrophic

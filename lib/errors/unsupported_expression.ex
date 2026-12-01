@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Errors.UnsupportedExpression do
   @moduledoc """
   Error for an `Ash.Expr` node the Cypher translator cannot map to AGE.

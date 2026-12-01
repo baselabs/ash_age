@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Type.Cast do
   @moduledoc """
   Cast functions for mapping AGE vertex data to Ash resource attributes.

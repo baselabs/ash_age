@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge do
   @moduledoc """
   Ash Framework DataLayer for Apache AGE graph database.

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.EdgeTenancyTest do
   @moduledoc """
   Live edge tenant-isolation tripwire for S4 — the edge analog of the S3

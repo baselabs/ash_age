@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer.Verifiers.ValidateEdge do
   @moduledoc """
   Verifies AGE identifiers and the shared storage required by edge declarations.

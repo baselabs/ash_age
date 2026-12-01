@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 # Regenerates the DSL reference extra from the AshAge.DataLayer extension schema.
 #
 #     mix run scripts/gen_dsl_cheatsheet.exs

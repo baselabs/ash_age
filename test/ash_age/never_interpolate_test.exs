@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.NeverInterpolateTest do
   @moduledoc """
   Regression guarantee: user values reach Cypher ONLY as the `$1` JSON parameter

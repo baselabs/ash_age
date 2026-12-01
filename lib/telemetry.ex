@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Telemetry do
   @moduledoc false
   # Value-free span wrapper for ash_age data-layer operations. Owns the metadata

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.EdgeLabelProvisionProbeTest do
   @moduledoc """
   Probe P4 (gates S4 R2). Does AGE auto-create an edge label on

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Multitenancy do
   @moduledoc """
   Resolves the AGE graph name for a `:context`-multitenant resource + tenant.

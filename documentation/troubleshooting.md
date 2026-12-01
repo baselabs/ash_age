@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Troubleshooting
 
 The sharp edges specific to running Ash on Apache AGE. Each entry is

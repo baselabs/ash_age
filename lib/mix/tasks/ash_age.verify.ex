@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule Mix.Tasks.AshAge.Verify do
   @shortdoc "Verifies AGE database configuration"
 
@@ -76,6 +79,8 @@ defmodule Mix.Tasks.AshAge.Verify do
     )
   end
 
+  # This catalog query is a fixed SQL literal.
+  # sobelow_skip ["SQL.Query"]
   defp check_age_extension(repo) do
     query = """
     SELECT EXISTS (
@@ -136,6 +141,8 @@ defmodule Mix.Tasks.AshAge.Verify do
 
   defp check_rls(_repo, nil), do: :ok
 
+  # The module name comes from the operator's local Mix command.
+  # sobelow_skip ["DOS.ModuleConcat"]
   defp check_rls(repo, resource_str) do
     # Resolve/validate the module BEFORE any Info/Ash.Resource.Info accessor — those
     # raise `ArgumentError: not a Spark DSL module` on a typo'd or non-resource name,
@@ -199,6 +206,8 @@ defmodule Mix.Tasks.AshAge.Verify do
   # GUC. FORCE is required because with ENABLE alone the table owner bypasses RLS;
   # `enable_tenant_rls` always sets both. A missing table, RLS off, or a policy
   # missing either reference is drift.
+  # The SQL is fixed and all four identifiers are bound as query arguments.
+  # sobelow_skip ["SQL.Query"]
   def rls_policy_matches?(repo, {graph, label, prop, guc}) do
     query = """
     SELECT c.relrowsecurity AND c.relforcerowsecurity,

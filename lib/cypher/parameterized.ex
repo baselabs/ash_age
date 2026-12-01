@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Cypher.Parameterized do
   @moduledoc """
   Parameterized Cypher query builder for Apache AGE.

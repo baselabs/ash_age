@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.MissingGraphProbeTest do
   @moduledoc """
   Records AGE's behavior when a Cypher MATCH targets a graph that was never

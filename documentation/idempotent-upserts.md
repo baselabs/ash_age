@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Race-free upserts with ash_onetime
 
 ash_age's upsert is a **two-statement existence-MATCH-then-CREATE/SET** path,

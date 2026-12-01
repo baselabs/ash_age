@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 # Executes a Livebook .livemd notebook headless, cell by cell, against a live
 # database — the CI drift guard for notebooks/*.livemd. Run:
 #

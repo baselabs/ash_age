@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.TraverseTest do
   @moduledoc """
   Live-AGE correctness + SECURITY proof surface for

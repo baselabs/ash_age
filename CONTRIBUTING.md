@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Contributing to AshAge
 
 ## Prerequisites
@@ -30,17 +35,27 @@ no database, unset it: `env -u AGE_DATABASE_URL mix test`.
 
 ## Checks
 
+The pre-push check is `mix check` (`mix precommit` calls it). Run the full
+check in GitHub CI. On the default toolchain, CI runs the static checks with
+`mix check` and gives docs, the test suite against live AGE, and Dialyzer
+dedicated jobs. The static checks cover compiler warnings, Elixir and DSL
+formatting, strict Credo, Sobelow, Hex and Mix dependency audits, unused lock
+entries, and REUSE licensing. GitHub's runner provides Python and pipx for the
+pinned REUSE command.
+
+To update formatting after changing the DSL:
+
 ```bash
-mix format             # Format code
-mix credo --strict     # Lint
-mix compile --warnings-as-errors  # Zero warnings
-mix test               # Run tests
-mix dialyzer           # Type checking (slow on first run)
-mix deps.audit         # Unused locks, retired packages and security advisories
+mix spark.formatter
+mix format
 ```
 
-CI runs `mix hex.audit`, which fails on any locked dependency with a published security
-advisory. A new advisory can turn CI red with no code change. To find the fixed version,
+For DSL option documentation, edit the section and entity definitions in
+`lib/data_layer.ex` and regenerate the checked-in reference with
+`mix run scripts/gen_dsl_cheatsheet.exs`.
+
+CI runs `mix hex.audit` and `mix deps.audit`. A new security advisory can turn CI
+red with no code change. To find the fixed version,
 query OSV (`curl -s https://api.osv.dev/v1/query -X POST -d
 '{"package":{"name":"<dep>","ecosystem":"Hex"}}'`) and read each entry's
 `affected[].ranges[].events[].fixed`, then bump the dependency, and any dependency whose

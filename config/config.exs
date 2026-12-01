@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 import Config
 
 # The string-length counting basis this package's resources are compiled against (Ash >= 3.33

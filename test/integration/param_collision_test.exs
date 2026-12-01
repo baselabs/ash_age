@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.ParamCollisionTest do
   @moduledoc """
   Tripwire for the `param<N>` attribute-name collision (cross-vendor finding).

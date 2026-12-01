@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.BulkUnwindProbeTest do
   @moduledoc """
   Feasibility probe P1 (gates S4 bulk-create). Asserts the hoped-for capability:

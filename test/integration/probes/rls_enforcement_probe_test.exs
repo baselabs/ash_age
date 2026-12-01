@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.RlsEnforcementProbeTest do
   @moduledoc """
   Feasibility probe P3 (gates the whole S6 RLS defense-in-depth slice). Answers the

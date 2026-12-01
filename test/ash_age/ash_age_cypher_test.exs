@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.CypherTest do
   # No DB. These unit-test only the PURE seams of the raw-Cypher hatch:
   #   * the static-vs-param build branch, via `AshAge.Cypher.Parameterized`

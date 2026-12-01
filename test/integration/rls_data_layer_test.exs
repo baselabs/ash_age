@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.RlsDataLayerTest do
   @moduledoc """
   End-to-end: an rls_guc resource driven through Ash actions, with RLS enforced by

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 name: Exact BEAM runtime
 description: Install the declared runtime and refuse a different installed version.
 inputs:

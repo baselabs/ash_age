@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Graph change events with ash_hooks
 
 [ash_hooks](https://hex.pm/packages/ash_hooks) handles webhooks for Ash in both

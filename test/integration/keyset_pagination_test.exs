@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.KeysetPaginationTest do
   @moduledoc """
   Verifies Ash keyset pagination works against AGE.

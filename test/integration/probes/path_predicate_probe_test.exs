@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.PathPredicateProbeTest do
   @moduledoc """
   Feasibility probe P-S5b (gates :attribute-multitenant traversal's per-hop

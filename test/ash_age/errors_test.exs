@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.ErrorsTest do
   @moduledoc "Error messages must never leak filtered values or DB row contents."
   use ExUnit.Case, async: true

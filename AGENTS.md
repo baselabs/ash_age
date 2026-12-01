@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # AshAge
 
 ## Architecture Overview
@@ -51,18 +56,18 @@ compatibility lane CI also runs.
   `env -u AGE_DATABASE_URL mix test <paths>` or `mix test.unit`. Integration tests
   (`test/integration/`, `@moduletag :integration`) run only when `AGE_DATABASE_URL`
   points at a live AGE database; `test/test_helper.exs` starts the test Repo whenever
-  the variable is set, even to an empty string. Load it from the gitignored `.env`
-  (`set -a; . ./.env; set +a`).
-- **Before a push.** `mix precommit`, in the test environment: format check, compile with warnings
-  as errors (test support included), `credo --strict`, the unused-lock check, the documentation
-  build and the suite (integration tests only where `AGE_DATABASE_URL` is set). Not Dialyzer.
+  the variable is set, even to an empty string. Supply it through the test process environment.
+- **Before a push.** `mix check` is the pre-push gate. `mix precommit` calls it in the test
+  environment. The full check includes Dialyzer and runs in GitHub CI.
 - **Exceptions.** Notebook: `elixir scripts/run_notebook.exs notebooks/getting_started.livemd`
   with `AGE_DATABASE_URL` and `ASH_AGE_SRC` set. DSL docs: `mix run scripts/gen_dsl_cheatsheet.exs`.
 - **Landing.** A commit reaches `master` only after CI's run on its landing branch is green.
-- **CI.** One `ci.yml`. On the default toolchain: lint (format, `credo --strict`, the unused-lock
-  check, `hex.audit`, `deps.audit`), compile and docs, the suite with AGE, Dialyzer and the notebook. On every
-  compatibility lane: compile, the suite with AGE and Dialyzer. On the floor toolchain in
-  `ci/floor/.tool-versions`: the locked runtime dependencies compiled with warnings as errors.
+- **CI.** One `ci.yml`. On the default toolchain: `mix check` for compilation with warnings as errors,
+  Elixir and DSL format, strict Credo, Sobelow, the unused-lock check, `hex.audit`, `deps.audit` and
+  REUSE. Dedicated jobs build docs with warnings as errors, run the suite with AGE, run Dialyzer,
+  and run the notebook. On every compatibility lane: compile, the suite with AGE and Dialyzer.
+  The floor toolchain in `ci/floor/.tool-versions` compiles the locked runtime dependencies with
+  warnings as errors.
   Raising the floor changes `elixir` in `mix.exs`, that file and CONTRIBUTING.md together.
 
 ## Testing Guidelines

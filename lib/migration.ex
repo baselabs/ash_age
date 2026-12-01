@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Migration do
   @moduledoc """
   Migration helpers for Apache AGE graph database.
@@ -329,6 +332,8 @@ defmodule AshAge.Migration do
     """
   end
 
+  # The private callers generate DDL from validated names and fixed SQL clauses.
+  # sobelow_skip ["SQL.Query"]
   defp run(repo, sql), do: SQL.query!(repo, sql, [])
 
   defp execute(sql) do

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataCase do
   @moduledoc """
   Test case for live-AGE integration tests. Requires AGE_DATABASE_URL and a

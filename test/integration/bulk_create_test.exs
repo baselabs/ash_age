@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.BulkCreateTest do
   @moduledoc """
   Live blast-radius proof of T9's `bulk_create/3` (commit 9b526c1) — the commit

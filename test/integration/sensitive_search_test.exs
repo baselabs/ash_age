@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.SensitiveSearchTest do
   @moduledoc """
   S7 end-to-end gate: a `sensitive` binary attribute holding deterministic

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Query.Aggregate do
   @moduledoc """
   Translates an `Ash.Query.Aggregate.t()` (no relationship path) into a Cypher

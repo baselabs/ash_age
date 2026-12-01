@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.OnetimeUpsertTest do
   @moduledoc """
   Executable proof of the documented pattern "Race-free upserts with

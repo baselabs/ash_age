@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.MixProject do
   use Mix.Project
 
@@ -34,6 +37,7 @@ defmodule AshAge.MixProject do
         "test.watch": :test,
         "test.unit": :test,
         "test.integration": :test,
+        check: :test,
         precommit: :test,
         credo: :test,
         dialyzer: :test
@@ -74,10 +78,12 @@ defmodule AshAge.MixProject do
       # pull it unless they install igniter themselves; the installer module
       # is guarded by Code.ensure_loaded?(Igniter).
       {:igniter, ">= 0.6.29 and < 1.0.0-0", only: [:dev, :test], runtime: false},
+      {:ex_check, "~> 0.17.1", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.31", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
+      {:sobelow, "~> 0.19.0", only: [:dev, :test], runtime: false},
       # Pure-Elixir SAT solver so Ash.Policy filter-producing policies can be
       # verified + exercised in the test suite (the policy-authorized atomic
       # update path). Host apps that use policies bring their own solver.
@@ -175,18 +181,9 @@ defmodule AshAge.MixProject do
   defp aliases do
     [
       quality: ["format --check-formatted", "credo --strict", "dialyzer"],
-      # The loop before every push, in the test environment: the static gates, the
-      # documentation build and the suite. Integration tests join only where
-      # AGE_DATABASE_URL names a live AGE database. Not Dialyzer.
-      precommit: [
-        "format --check-formatted",
-        "compile --warnings-as-errors",
-        "credo --strict",
-        "deps.unlock --check-unused",
-        "docs",
-        "test"
-      ],
-      "deps.audit": ["deps.unlock --check-unused", "hex.audit", "deps.audit"],
+      precommit: "check",
+      sobelow: "sobelow --skip",
+      "spark.formatter": "spark.formatter --extensions AshAge.DataLayer",
       # test_helper.exs starts the Repo whenever AGE_DATABASE_URL is set, even
       # to an empty string; unset it for a run with no database.
       "test.unit": ["test --exclude integration"],

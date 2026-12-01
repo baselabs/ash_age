@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.TelemetryTest do
   @moduledoc "Live proof that data-layer ops emit value-free [:ash_age, op] spans."
   use AshAge.DataCase, async: false

@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Changelog
 
 All notable changes to this project will be documented in this file.
@@ -9,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Run contributor checks with `mix check`, including Spark formatting, Sobelow, and REUSE licensing.
 - Publish Hex releases with GitHub workload identity in a separate upload job; build and read-back hold no publishing credential.
 - Every publish job carries only the owner guard; the upload job skips the token exchange and upload when nothing needs uploading.
 - Refuse to publish a package whose packaged CHANGELOG is not stamped for its version: the version's section must have entries and no section above it may.

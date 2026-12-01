@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Errors.UnsupportedFilter do
   @moduledoc """
   Error for unsupported filter operations.

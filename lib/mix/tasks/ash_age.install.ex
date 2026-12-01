@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 # The installer has two shapes:
 #
 # - With Igniter loaded (a host app that has igniter — including
@@ -97,6 +100,8 @@ if Code.ensure_loaded?(Igniter) do
       end)
     end
 
+    # The installer derives one generated module name from the Mix project app.
+    # sobelow_skip ["DOS.ModuleConcat"]
     defp types_module(app), do: Module.concat([Macro.camelize(to_string(app)), PostgrexTypes])
 
     defp create_types_module(igniter, app) do

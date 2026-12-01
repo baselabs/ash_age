@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Errors.Redaction do
   @moduledoc false
   # The single structural-redaction home every error `message/1` shares

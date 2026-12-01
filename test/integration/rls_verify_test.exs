@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.RlsVerifyTest do
   @moduledoc """
   Live drift-detection proof for `mix ash_age.verify --resource` — specifically the

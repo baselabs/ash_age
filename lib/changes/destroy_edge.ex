@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Changes.DestroyEdge do
   @moduledoc """
   Ash change that removes a graph edge from the action's record to a destination

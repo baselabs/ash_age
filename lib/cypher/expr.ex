@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Cypher.Expr do
   @moduledoc """
   Translates an `Ash.Expr` AST fragment into a Cypher expression string + a

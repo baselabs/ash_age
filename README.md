@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # ash_age
 
 [![Run in Livebook](https://livebook.dev/badge/v1/blue.svg)](https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbaselabs%2Fash_age%2Fmaster%2Fnotebooks%2Fgetting_started.livemd)
@@ -396,13 +401,7 @@ metadata catalog.
 
 ## Development
 
-```bash
-cd ash_age
-mix deps.get
-mix test
-mix format
-mix credo --strict
-```
+See the [contributor guide](CONTRIBUTING.md) for setup, testing, and the `mix check` CI gate.
 
 ## Documentation
 

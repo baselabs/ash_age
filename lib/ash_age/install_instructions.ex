@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.InstallInstructions do
   @moduledoc false
   # The manual setup instructions shared by `mix ash_age.install`'s two

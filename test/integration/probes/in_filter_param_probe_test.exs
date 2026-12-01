@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.InFilterParamProbeTest do
   @moduledoc """
   Feasibility probe P-S5c — gates the `In`-filter MapSet fix.

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 """Release state of one Hex.pm version, read anonymously (no key, no project code).
 
 plan       prints UPLOAD_PACKAGE=true|false and UPLOAD_DOCS=true|false for $GITHUB_ENV:

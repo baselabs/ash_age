@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer.Transformers.EnsureLabelled do
   @moduledoc false
   # Internal DSL-compile transformer: if no `:label` is configured, defaults it

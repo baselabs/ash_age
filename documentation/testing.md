@@ -1,3 +1,8 @@
+<!--
+SPDX-FileCopyrightText: 2025-2026 baselabs
+SPDX-License-Identifier: MIT
+-->
+
 # Testing ash_age resources
 
 How to test resources backed by ash_age — and how ash_age tests itself, which

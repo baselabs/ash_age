@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 name: CI
 
 # One qualification run per landing candidate: the commit is pushed to `kci/<sha>`,
@@ -59,11 +62,9 @@ jobs:
           otp-version: ${{ needs.toolchain.outputs.otp }}
 
       - run: mix deps.get --check-locked
-      - run: mix format --check-formatted
-      - run: mix credo --strict
-      - run: mix deps.unlock --check-unused
-      - run: mix hex.audit
-      - run: mix deps.audit
+      # Docs, AGE tests and Dialyzer have dedicated jobs below. The runner
+      # provides Python and pipx, which installs REUSE at the version in .check.exs.
+      - run: mix check --except ex_doc --except ex_unit --except dialyzer
 
   compile:
     name: Compile and docs
@@ -82,7 +83,7 @@ jobs:
 
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
-      - run: MIX_ENV=dev mix docs
+      - run: MIX_ENV=dev mix docs --warnings-as-errors
 
   test:
     name: Test

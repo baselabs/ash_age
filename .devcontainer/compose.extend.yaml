@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 # Dev-container override: adds the `dev` service on top of the repo's
 # compose.yaml (whose `age` service is the database). Used only by
 # .devcontainer/devcontainer.json — `docker compose up -d` alone still starts

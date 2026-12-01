@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer.Verifiers.ValidateSkip do
   @moduledoc """
   Raises a `Spark.Error.DslError` at compile verification when a primary-key

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.RlsIsolationTest do
   @moduledoc """
   Live RLS tripwires. RLS applies only to non-superuser roles, so each test SET

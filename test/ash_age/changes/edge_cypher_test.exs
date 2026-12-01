@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Changes.EdgeCypherTest do
   @moduledoc """
   Unit coverage for `AshAge.Changes.EdgeCypher` — the shared, security-critical

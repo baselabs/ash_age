@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.TraverseUnionScopeProbeTest do
   @moduledoc """
   Feasibility probe P-S5b-UNION (the Appendix-B fallback that gates

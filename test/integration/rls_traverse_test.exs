@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.RlsTraverseTest do
   @moduledoc """
   Case B — live proof that traverse's `with_rls` routing RLS-scopes a live

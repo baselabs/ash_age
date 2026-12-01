@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.TraverseUnwindProbeTest do
   @moduledoc """
   Feasibility probe P-S5a (gates all S5 traversal). Asserts the hoped-for shape:

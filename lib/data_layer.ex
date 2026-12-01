@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer do
   @moduledoc """
   Ash DataLayer for Apache AGE graph database.
@@ -2003,6 +2006,9 @@ defmodule AshAge.DataLayer do
   defp invalid_query_input(_kind, message), do: InvalidFilterValue.exception(message: message)
 
   @doc false
+  # The data layer builds SQL with Parameterized and supplies values as bindings.
+  # Fixed catalog queries and the RLS GUC update also bind their values.
+  # sobelow_skip ["SQL.Query"]
   def execute_query(repo, sql, params, kind) do
     case SQL.query(repo, sql, params, log: false, telemetry_event: false) do
       {:ok, _} = result -> result
@@ -2058,6 +2064,8 @@ defmodule AshAge.DataLayer do
   # serialize_value); nested inside a :map/:list value they would raise
   # Jason.EncodeError from Parameterized.build with the bytes in the message.
   # Public so the unit suite exercises the seam without a DB.
+  # Property keys come from declared resource attribute atoms.
+  # sobelow_skip ["DOS.StringToAtom"]
   def encode_check(props) do
     case Enum.find(props, fn {_key, value} -> match?({:error, _}, Jason.encode(value)) end) do
       nil -> :ok

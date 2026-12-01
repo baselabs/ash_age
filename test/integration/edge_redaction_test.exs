@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.EdgeRedactionTest do
   @moduledoc "Tests error redaction for missing edge destinations and database failures."
   use AshAge.DataCase, async: false

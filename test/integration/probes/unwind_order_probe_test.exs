@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.UnwindOrderProbeTest do
   @moduledoc """
   Probe P4a (gates S4 R3). Does `UNWIND $rows AS row CREATE (n:L) SET n.k = row.k

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.RawCypherTest do
   @moduledoc """
   Live-AGE round-trip coverage for `AshAge.cypher/5`, the raw-Cypher escape

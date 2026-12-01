@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.RlsRoleHelper do
   @moduledoc """
   Shared harness for the S6 RLS integration tests.

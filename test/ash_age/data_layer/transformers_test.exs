@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.DataLayer.TransformersTest do
   @moduledoc """
   Coverage for the age-DSL compile-time transformers: ValidateGraph (graph

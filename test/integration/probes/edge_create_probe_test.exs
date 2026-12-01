@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025-2026 baselabs
+# SPDX-License-Identifier: MIT
+
 defmodule AshAge.Integration.Probes.EdgeCreateProbeTest do
   @moduledoc """
   Feasibility probe P2 (gates S4 edge-create). Asserts the hoped-for capability:
