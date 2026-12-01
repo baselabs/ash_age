@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enforce each edge endpoint's tenant scope on create and delete, and reject cross-graph edges.
 - Apply the destination read action, filters, authorization, and sort when loading traversals.
 - Reject atomic expressions and filters that require checked casts or structured errors.
+- Normalize AGE database failures to value-free Ash errors across reads, writes, traversals, and RLS.
 
 ### Security
 

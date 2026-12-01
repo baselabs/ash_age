@@ -200,8 +200,9 @@ defmodule AshAge.Query.Filter do
   # The stored form of a binary-storage value is `$age64$` + base64, and base64
   # is NOT byte-order-preserving — a range comparison on the stored form returns
   # silently wrong results. Reject it as unsupported (structural error, no value).
-  defp rangeable(_attr, operator) when operator in [Ash.Query.Operator.Eq, Ash.Query.Operator.NotEq],
-    do: :ok
+  defp rangeable(_attr, operator)
+       when operator in [Ash.Query.Operator.Eq, Ash.Query.Operator.NotEq],
+       do: :ok
 
   defp rangeable(attr, operator) do
     if Cast.binary_storage?(attr_type(attr), attr_constraints(attr)) do

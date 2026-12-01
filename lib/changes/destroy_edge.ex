@@ -17,14 +17,12 @@ defmodule AshAge.Changes.DestroyEdge do
   """
   use Ash.Resource.Change
 
-  alias Ash.Error.Changes.InvalidRelationship
   alias Ash.Error.Changes.StaleRecord
   alias AshAge.Changes.EdgeCypher
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Migration
   alias AshAge.Telemetry
-  alias Ecto.Adapters.SQL
 
   @impl true
   def change(changeset, opts, _context) do
@@ -68,29 +66,19 @@ defmodule AshAge.Changes.DestroyEdge do
   defp destroy_one(resource, edge, graph, src_key, dest_id, tenant) do
     {cypher, params} = build_destroy(resource, edge, src_key, dest_id, tenant)
 
-    case EdgeCypher.safe_build(graph, cypher, params, [{:r, :agtype}]) do
-      {:error, message} ->
-        {:error, InvalidRelationship.exception(relationship: edge.name, message: message)}
+    case DataLayer.build_and_query(Info.repo(resource), graph, cypher, params, :write, r: :agtype) do
+      {:ok, %{num_rows: n}} when n >= 1 ->
+        {:ok, :destroyed}
 
-      {:ok, {sql, pg_params}} ->
-        case SQL.query(Info.repo(resource), sql, pg_params, log: false, telemetry_event: false) do
-          {:ok, %{num_rows: n}} when n >= 1 ->
-            {:ok, :destroyed}
+      {:ok, %{num_rows: 0}} ->
+        {:error,
+         StaleRecord.exception(
+           resource: resource,
+           filter: DataLayer.redacted_filter(Map.put(src_key, "dst", dest_id))
+         )}
 
-          {:ok, %{num_rows: 0}} ->
-            {:error,
-             StaleRecord.exception(
-               resource: resource,
-               filter: DataLayer.redacted_filter(Map.put(src_key, "dst", dest_id))
-             )}
-
-          {:error, error} ->
-            {:error,
-             InvalidRelationship.exception(
-               relationship: edge.name,
-               message: DataLayer.redact_db_error(error)
-             )}
-        end
+      {:error, _} = error ->
+        error
     end
   end
 

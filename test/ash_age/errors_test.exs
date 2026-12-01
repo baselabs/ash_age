@@ -45,33 +45,51 @@ defmodule AshAge.ErrorsTest do
     end
   end
 
-  describe "redact_db_error/1" do
-    test "surfaces the SQLSTATE code but never the value-bearing DETAIL line" do
-      err = %Postgrex.Error{
+  describe "database error normalization" do
+    test "classifies constraint failures without retaining driver fields" do
+      raw = %Postgrex.Error{
+        message: "rejected private value",
         postgres: %{
           code: :unique_violation,
-          constraint: "Doc_pkey",
-          detail: "Key (ssn)=(123-45-6789) already exists."
+          constraint: "name_private_value",
+          detail: "duplicate private value"
         }
       }
 
-      reason = DataLayer.redact_db_error(err)
-      refute reason =~ "123-45-6789"
-      assert reason =~ "unique_violation"
+      assert %Ash.Error.Changes.InvalidChanges{value: nil} =
+               error = DataLayer.normalize_db_error(raw, :write)
+
+      assert Exception.message(error) == "conflicts with an existing record"
+      refute inspect(error) =~ "private"
     end
 
-    test "falls back to a generic reason for a driver/connection error (no postgres map)" do
-      assert DataLayer.redact_db_error(%Postgrex.Error{message: "connection refused"}) ==
-               "database connection error"
+    test "classifies input failures according to where the value was supplied" do
+      raw = %Postgrex.Error{
+        message: "rejected private value",
+        postgres: %{code: :invalid_text_representation, detail: "private value"}
+      }
+
+      assert %Ash.Error.Query.InvalidFilterValue{value: nil} =
+               read_error = DataLayer.normalize_db_error(raw, :read)
+
+      assert %Ash.Error.Changes.InvalidChanges{value: nil} =
+               write_error = DataLayer.normalize_db_error(raw, :write)
+
+      refute inspect(read_error) =~ "private"
+      refute inspect(write_error) =~ "private"
     end
 
-    test "redacts a non-Postgrex error term without leaking its message or crashing" do
-      # A connection-level failure surfaces as e.g. %DBConnection.ConnectionError{},
-      # not %Postgrex.Error{} — it must still be redacted, never crash the callback.
-      reason = DataLayer.redact_db_error(%RuntimeError{message: "SECRET-ssn-999"})
+    test "renders unclassified database failures without retaining driver fields" do
+      raw = %Postgrex.Error{
+        message: "private failure",
+        query: "private query",
+        postgres: %{code: :syntax_error, message: "private detail"}
+      }
 
-      refute reason =~ "SECRET-ssn-999"
-      assert reason == "database error"
+      assert %Ash.Error.Unknown.UnknownError{error: "database error", value: nil} =
+               error = DataLayer.normalize_db_error(raw, :read)
+
+      refute inspect(error) =~ "private"
     end
   end
 

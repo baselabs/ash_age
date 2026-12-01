@@ -1,9 +1,9 @@
 defmodule AshAge.ManualRelationships.TraverseTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Invalid.TenantRequired
   alias Ash.Resource.Info, as: ResourceInfo
   alias Ash.Resource.ManualRelationship.Context
-  alias AshAge.Errors.QueryFailed
   alias AshAge.ManualRelationships.Traverse
 
   # ---- build_traverse/1 (pure Cypher builder) ----
@@ -166,46 +166,10 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     ]
 
     assert Traverse.candidate_keys(rows, [:day], %{day: :date}, [:id, :version], %{}) == %{
-             %{id: "x", version: 1} => MapSet.new([%{day: ~D[2024-01-01]}, %{day: ~D[2024-01-02]}]),
+             %{id: "x", version: 1} =>
+               MapSet.new([%{day: ~D[2024-01-01]}, %{day: ~D[2024-01-02]}]),
              %{id: "x", version: 2} => MapSet.new([%{day: ~D[2024-01-01]}])
            }
-  end
-
-  # ---- wrap_traverse_error/1 (RLS error routing: redact raw, pass built through) ----
-
-  test "wrap_traverse_error redacts a raw Postgrex error, dropping the DETAIL leak vector" do
-    # A raw DB error from SQL.query MUST be redacted. Postgres DETAIL/message echo
-    # the offending values (the real leak vector, e.g. an RLS-denied tenant_id), so
-    # populate them with a distinctive sentinel and prove it is DROPPED — only the
-    # value-free SQLSTATE name surfaces. redact_db_error/1 reads only postgres.code
-    # (+ constraint), never message/detail, so both sentinel fields must vanish.
-    raw = %Postgrex.Error{
-      message: "SECRET-LEAK-msg-9f2 row violates row-level security policy",
-      postgres: %{
-        code: :insufficient_privilege,
-        message: "SECRET-LEAK-msg-9f2 row violates row-level security policy",
-        detail: "Key (tenant_id)=(SECRET-LEAK-abc123) is not visible."
-      }
-    }
-
-    assert %QueryFailed{query: "AGE traversal", reason: reason} =
-             Traverse.wrap_traverse_error(raw)
-
-    # SQLSTATE still surfaces (value-free), but neither DETAIL nor message leaks.
-    assert reason == "database error (insufficient_privilege)"
-    refute reason =~ "SECRET-LEAK-abc123"
-    refute reason =~ "SECRET-LEAK-msg-9f2"
-    refute reason =~ "tenant_id"
-    refute reason =~ "Postgrex"
-  end
-
-  test "wrap_traverse_error passes an already-built exception through unchanged" do
-    # unwrap_rls/2 returns a fully-built %QueryFailed{} for the blank-tenant /
-    # set_config-rollback sentinels; wrap_traverse_error MUST NOT re-wrap or
-    # re-redact it — the exception is forwarded verbatim.
-    built = QueryFailed.exception(query: "RLS-scoped operation", reason: "tenant required")
-
-    assert Traverse.wrap_traverse_error(built) == built
   end
 
   # ---- RLS routing (fail-closed, DB-free) ----
@@ -246,25 +210,12 @@ defmodule AshAge.ManualRelationships.TraverseTest do
     end
   end
 
-  test "an rls_guc :attribute source with a blank tenant fails closed (confidentiality tripwire)" do
-    # For an rls_guc :attribute source with a blank tenant, load/3 returns a
-    # value-free %QueryFailed{} and no rows without opening a connection (this
-    # runs with no database, so any query would raise instead). It fails at
-    # tenant resolution, before the query is built and before with_rls, so a
-    # blank-tenant traversal never touches the shared graph. Live GUC enforcement
-    # is covered by the integration tests.
-    rel = ResourceInfo.relationship(__MODULE__.RlsSource, :descendants)
-
+  test "a traversal on an RLS resource requires a tenant before querying" do
+    rel = ResourceInfo.relationship(RlsSource, :descendants)
     records = [%{id: Ash.UUID.generate()}]
-
     context = %Context{relationship: rel, tenant: nil}
-
     opts = [edge_label: :LINK, direction: :outgoing, max_depth: 2, min_depth: 1]
 
-    # The reason is the resolve_tenant short-circuit's ("multitenancy tenant
-    # required"), NOT with_rls/unwrap_rls's blank-tenant reason ("... for
-    # RLS-protected ..."), confirming this path fails closed before with_rls.
-    assert {:error, %QueryFailed{reason: "multitenancy tenant required"}} =
-             Traverse.load(records, opts, context)
+    assert {:error, %TenantRequired{resource: RlsSource}} = Traverse.load(records, opts, context)
   end
 end

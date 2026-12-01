@@ -25,7 +25,7 @@ defmodule AshAge.ManualRelationships.Traverse do
   @behaviour Ash.Resource.ManualRelationship
 
   alias Ash.Resource.ManualRelationship.Context
-  alias AshAge.Cypher.Parameterized
+  alias Ash.Error.Invalid.TenantRequired
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Errors.QueryFailed
@@ -33,7 +33,6 @@ defmodule AshAge.ManualRelationships.Traverse do
   alias AshAge.Multitenancy
   alias AshAge.Telemetry
   alias AshAge.Type.{Agtype, Cast}
-  alias Ecto.Adapters.SQL
 
   @impl true
   def select(_opts), do: []
@@ -125,51 +124,34 @@ defmodule AshAge.ManualRelationships.Traverse do
       {cypher, params} = build_traverse(spec)
       repo = Info.repo(source)
 
-      with {:ok, {sql, pg_params}} <-
-             Parameterized.safe_build(graph, cypher, params, return_types(src_pkey, dest_pkey)),
-           {:ok, %{rows: rows}} <- scoped_query(source, context.tenant, repo, sql, pg_params) do
-        sources_by_destination =
-          candidate_keys(rows, src_pkey, src_types, dest_pkey, Info.attribute_types(dest))
+      result =
+        DataLayer.with_rls(source, context.tenant, repo, fn ->
+          DataLayer.build_and_query(
+            repo,
+            graph,
+            cypher,
+            params,
+            :read,
+            return_types(src_pkey, dest_pkey)
+          )
+        end)
+        |> DataLayer.unwrap_rls(source)
 
-        result = load_destinations(sources_by_destination, dest_pkey, card, context)
-        {result, length(rows)}
-      else
-        {:error, error} ->
-          {{:error, wrap_traverse_error(error)}, 0}
+      case result do
+        {:ok, %{rows: rows}} ->
+          sources_by_destination =
+            candidate_keys(rows, src_pkey, src_types, dest_pkey, Info.attribute_types(dest))
+
+          result = load_destinations(sources_by_destination, dest_pkey, card, context)
+          {result, length(rows)}
+
+        {:error, _} = error ->
+          {error, 0}
       end
     else
       # fail-closed graph/tenant resolution short-circuit — no rows transferred.
       {:error, _} = error -> {error, 0}
     end
-  end
-
-  @doc false
-  # Normalizes the error branch of the with_rls-unwrapped result. unwrap_rls/2
-  # already builds a %QueryFailed{} for the blank-tenant / set_config-rollback
-  # sentinels; pass THAT through verbatim (never re-wrap/re-redact). Every other
-  # term is a raw DB error — a %Postgrex.Error{} from SQL.query (RLS-off path, or
-  # the query after the GUC is set) or a %DBConnection.*{} — and gets redacted.
-  # Matching %QueryFailed{} (not the broad %{__exception__: true}) is deliberate:
-  # a raw %Postgrex.Error{} is itself an exception, so the broad guard would leak
-  # it un-redacted, echoing Postgres DETAIL (offending values) to the caller.
-  def wrap_traverse_error(%QueryFailed{} = exception), do: exception
-
-  def wrap_traverse_error(error),
-    do: QueryFailed.exception(query: "AGE traversal", reason: DataLayer.redact_db_error(error))
-
-  # Routes the read through with_rls so an rls_guc source sets the GUC on a
-  # pinned connection before the traversal runs (defense-in-depth alongside
-  # the :attribute UNION scoping). The tenant is the RLS tenant — the same
-  # :attribute discriminator value the resource's RLS policy compares against,
-  # and the same value scoped in the UNION. For a non-RLS source with_rls runs
-  # the fun verbatim, so the behavior is byte-identical to pre-S6.
-  defp scoped_query(source, tenant, repo, sql, pg_params) do
-    DataLayer.unwrap_rls(
-      DataLayer.with_rls(source, tenant, repo, fn ->
-        SQL.query(repo, sql, pg_params, log: false, telemetry_event: false)
-      end),
-      source
-    )
   end
 
   # --- graph + tenant resolution (fail-closed) ---
@@ -197,7 +179,7 @@ defmodule AshAge.ManualRelationships.Traverse do
       tenant = Ash.ToTenant.to_tenant(tenant, resource)
 
       case blank_tenant(tenant) do
-        :blank -> {:error, tenant_required()}
+        :blank -> {:error, TenantRequired.exception(resource: resource)}
         :ok -> {:ok, Multitenancy.graph_name(resource, tenant)}
       end
     else
@@ -211,9 +193,15 @@ defmodule AshAge.ManualRelationships.Traverse do
   # config unscoped — an unscoped read of the shared multi-tenant graph.
   defp resolve_tenant(source, dest, tenant) do
     case scope_decision(strategy(source), attr(source), strategy(dest), attr(dest)) do
-      :none -> {:ok, nil, nil}
-      {:error, :mixed_attribute} -> {:error, mixed_attribute_error()}
-      {:ok, scope_attr} -> attribute_scope(scope_attr, tenant)
+      :none ->
+        {:ok, nil, nil}
+
+      {:error, :mixed_attribute} ->
+        {:error, mixed_attribute_error()}
+
+      {:ok, scope_attr} ->
+        resource = if strategy(dest) == :attribute, do: dest, else: source
+        attribute_scope(resource, scope_attr, tenant)
     end
   end
 
@@ -248,9 +236,9 @@ defmodule AshAge.ManualRelationships.Traverse do
     end
   end
 
-  defp attribute_scope(scope_attr, tenant) do
+  defp attribute_scope(resource, scope_attr, tenant) do
     case blank_tenant(tenant) do
-      :blank -> {:error, tenant_required()}
+      :blank -> {:error, TenantRequired.exception(resource: resource)}
       :ok -> {:ok, scope_attr, tenant}
     end
   end
@@ -264,9 +252,6 @@ defmodule AshAge.ManualRelationships.Traverse do
 
   defp blank_tenant(t) when t in [nil, ""], do: :blank
   defp blank_tenant(_), do: :ok
-
-  defp tenant_required,
-    do: QueryFailed.exception(query: "AGE traversal", reason: "multitenancy tenant required")
 
   # --- pure Cypher builder (unit-tested) ---
 
@@ -415,7 +400,8 @@ defmodule AshAge.ManualRelationships.Traverse do
        do: {:ok, %{}}
 
   defp load_destinations(sources_by_destination, pkey, card, context) do
-    %{query: query, actor: actor, authorize?: authorize?, domain: domain, tenant: tenant} = context
+    %{query: query, actor: actor, authorize?: authorize?, domain: domain, tenant: tenant} =
+      context
 
     scoped_query =
       query
@@ -435,7 +421,9 @@ defmodule AshAge.ManualRelationships.Traverse do
     end
   end
 
-  defp candidate_filter([field], keys), do: [{field, [in: Enum.map(keys, &Map.fetch!(&1, field))]}]
+  defp candidate_filter([field], keys),
+    do: [{field, [in: Enum.map(keys, &Map.fetch!(&1, field))]}]
+
   defp candidate_filter(_pkey, keys), do: [or: Enum.map(keys, &Map.to_list/1)]
 
   defp group_destinations(destinations, sources_by_destination, pkey, query, card) do

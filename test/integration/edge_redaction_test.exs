@@ -1,32 +1,10 @@
 defmodule AshAge.Integration.EdgeRedactionTest do
-  @moduledoc """
-  Task 8 — the edge-write error surface is VALUE-FREE.
-
-  Two live, non-vacuous proofs that an error raised during an `AshAge.Changes.CreateEdge`
-  write never leaks a property value or a primary key into the surfaced Ash error:
-
-    * Part A — the 0-row (destination-not-found) path. `add_friend` to a non-existent
-      destination UUID, carrying a `since: "SECRET-since-value"` property, surfaces an
-      `InvalidRelationship` whose full message contains NEITHER the property value NOR the
-      destination UUID. Both values are genuinely bound into the failing changeset — a naive
-      "not found: <dst>" message would echo the UUID — so the assertion is non-vacuous.
-
-    * Part B — a GENUINE `%Postgrex.Error{}` on the edge-write path. A `:context` resource's
-      source vertex is created in a PROVISIONED tenant graph, then `add_link` is invoked under
-      a tenant whose graph is NEVER provisioned. `CreateEdge` resolves the edge write's graph
-      from the ACTING tenant (`DataLayer.write_graph/2`), so the edge Cypher
-      `MATCH (a:CtxNode), (b) ... CREATE (a)-[e:LINK]->(b) SET e.since = $prop_since` runs
-      against a MISSING graph → Postgres `invalid_schema_name`. This lands in `create_one`'s
-      `{:error, error}` branch, which routes through `DataLayer.redact_db_error/1`. The bound
-      `since: "SECRET-since-value"` param IS sent to the failing query (verified via the query
-      log), yet the surfaced message is the redacted `"database error (invalid_schema_name)"` —
-      no `Postgrex`, no `DETAIL`, no property value, no PK.
-
-  A leak here is a real defect in `lib/changes/create_edge.ex`'s error path, NOT a test to weaken.
-  """
+  @moduledoc "Tests error redaction for missing edge destinations and database failures."
   use AshAge.DataCase, async: false
   @moduletag :integration
 
+  alias Ash.Error.Unknown.UnknownError
+  alias AshAge.Changes.CreateEdge
   alias Ecto.Adapters.SQL
 
   @secret "SECRET-since-value"
@@ -189,7 +167,7 @@ defmodule AshAge.Integration.EdgeRedactionTest do
   # ---------------------------------------------------------------------------
   # Part B — a genuine Postgrex error on the edge-write path is redacted.
   # ---------------------------------------------------------------------------
-  test "Part B: a genuine DB error during the edge write surfaces the redacted form, never Postgrex/DETAIL/value content" do
+  test "a failed edge query returns an unknown error without retaining its parameters" do
     graph = AshAge.tenant_graph(CtxNode, @tenant_provisioned)
 
     SQL.Sandbox.unboxed_run(AshAge.TestRepo, fn ->
@@ -211,31 +189,19 @@ defmodule AshAge.Integration.EdgeRedactionTest do
       |> Ash.Changeset.for_create(:create, %{name: "b"}, tenant: @tenant_provisioned)
       |> Ash.create()
 
-    # Act under the NEVER-provisioned tenant. CreateEdge resolves the edge write's graph from
-    # the acting tenant, so the edge MATCH runs against a missing graph → Postgres
-    # `invalid_schema_name` (a genuine %Postgrex.Error{}), landing in create_one's
-    # {:error, error} branch. The `since: @secret` value is bound into that failing query.
-    assert {:error, %Ash.Error.Invalid{} = err} =
-             a
-             |> Ash.Changeset.for_update(
-               :add_link,
-               %{link_id: b.id, since: @secret},
-               tenant: @tenant_missing
-             )
-             |> Ash.update()
+    changeset =
+      Ash.Changeset.for_update(
+        a,
+        :add_link,
+        %{link_id: b.id, since: @secret},
+        tenant: @tenant_missing
+      )
 
-    invalid_rel =
-      Enum.find(List.wrap(err.errors), &match?(%Ash.Error.Changes.InvalidRelationship{}, &1))
+    assert {:error, %UnknownError{error: "database error"} = error} =
+             CreateEdge.run(changeset, a, edge: :link, to: :link_id)
 
-    assert invalid_rel,
-           "expected InvalidRelationship carrying the redacted DB error, got: #{inspect(err)}"
-
-    message = Exception.message(err)
-
-    # It IS the redacted DB-error form emitted by redact_db_error/1 (SQLSTATE only), proving we
-    # hit the genuine-DB-error branch — not the 0-row branch and not a raw Postgrex surface.
-    assert invalid_rel.message =~ "database error (",
-           "expected the redacted `database error (<code>)` form, got: #{invalid_rel.message}"
+    message = Exception.message(error)
+    refute inspect(error) =~ @secret
 
     # And it leaks nothing: no property value, no source/destination PK, no raw driver content.
     refute message =~ @secret, "property value leaked into the surfaced error: #{message}"

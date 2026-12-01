@@ -9,7 +9,8 @@ defmodule AshAge.Integration.RawCypherTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
-  alias AshAge.Errors.QueryFailed
+  alias Ash.Error.Changes.InvalidChanges
+  alias Ash.Error.Unknown.UnknownError
   alias AshAge.Type.{Edge, Path, Vertex}
 
   test "RETURN n decodes to a Vertex (static/empty-params branch)" do
@@ -198,7 +199,7 @@ defmodule AshAge.Integration.RawCypherTest do
     )
   end
 
-  test "a malformed query returns a redacted QueryFailed with no leaked seeded value" do
+  test "a failing raw query returns an unknown error without retaining its input" do
     with_graph(
       "itest_s5_raw_redact",
       fn ->
@@ -207,23 +208,45 @@ defmodule AshAge.Integration.RawCypherTest do
         {:ok, _} =
           cypher_query(
             "itest_s5_raw_redact",
-            "CREATE (n:Node {id: '#{secret_id}'}) RETURN n"
+            "CREATE (n:Node) SET n.`id` = $id RETURN n",
+            %{"id" => secret_id}
           )
 
-        assert {:error, %QueryFailed{} = error} =
+        assert {:error, %UnknownError{error: "database error"} = error} =
                  AshAge.cypher(
                    AshAge.TestRepo,
                    "itest_s5_raw_redact",
-                   "MATCH (n:Node {id: '#{secret_id}'}) RETURN no_such_fn(n)",
-                   %{},
+                   "MATCH (n:Node) WHERE n.`id` = $id RETURN no_such_fn(n)",
+                   %{"id" => secret_id},
                    [{:n, :agtype}]
                  )
 
         message = Exception.message(error)
         refute message =~ secret_id
-        refute inspect(error.reason) =~ secret_id
-        assert is_binary(error.reason)
-        assert error.reason =~ "database error"
+        refute inspect(error) =~ secret_id
+      end,
+      vlabels: ["Node"]
+    )
+  end
+
+  test "a raw write reports a violated database constraint as invalid changes" do
+    graph = "itest_raw_write_constraint"
+
+    with_graph(
+      graph,
+      fn ->
+        exec(
+          ~s|ALTER TABLE itest_raw_write_constraint."Node" ADD CONSTRAINT reject_node CHECK (false)|
+        )
+
+        assert {:error, %InvalidChanges{message: "violates a database check constraint"}} =
+                 AshAge.cypher(
+                   TestRepo,
+                   graph,
+                   "CREATE (n:Node) SET n.`id` = $id RETURN n",
+                   %{"id" => "private property"},
+                   n: :agtype
+                 )
       end,
       vlabels: ["Node"]
     )

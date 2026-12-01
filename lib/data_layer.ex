@@ -159,7 +159,10 @@ defmodule AshAge.DataLayer do
   @behaviour Ash.DataLayer
 
   alias Ash.Actions.Helpers.Bulk, as: BulkHelpers
-  alias Ash.Error.Changes.StaleRecord
+  alias Ash.Error.Changes.{InvalidAttribute, InvalidChanges, StaleRecord}
+  alias Ash.Error.Invalid.TenantRequired
+  alias Ash.Error.Query.InvalidFilterValue
+  alias Ash.Error.Unknown.UnknownError
   alias AshAge.Cypher.Expr
   alias AshAge.Cypher.Parameterized
   alias AshAge.DataLayer.Info
@@ -169,6 +172,32 @@ defmodule AshAge.DataLayer do
   alias AshAge.Type.{Agtype, Cast}
   alias Ecto.Adapters.SQL
   alias Ecto.Schema.Metadata
+
+  @driver_errors [
+    DBConnection.ConnectionError,
+    DBConnection.OwnershipError,
+    DBConnection.TransactionError,
+    Postgrex.Error
+  ]
+
+  @constraint_messages %{
+    check_violation: "violates a database check constraint",
+    exclusion_violation: "conflicts with an existing record",
+    foreign_key_violation: "violates a database reference constraint",
+    not_null_violation: "requires a value",
+    restrict_violation: "violates a database reference constraint",
+    unique_violation: "conflicts with an existing record"
+  }
+
+  @input_codes [
+    :character_not_in_repertoire,
+    :invalid_binary_representation,
+    :invalid_datetime_format,
+    :invalid_text_representation,
+    :numeric_value_out_of_range,
+    :string_data_right_truncation,
+    :untranslatable_character
+  ]
 
   use Spark.Dsl.Extension,
     sections: [@age],
@@ -323,11 +352,11 @@ defmodule AshAge.DataLayer do
 
     result =
       if map_size(params) > 0 do
-        build_and_query(query.repo, query.graph, cypher, params)
+        build_and_query(query.repo, query.graph, cypher, params, :read)
       else
         # static build has no params — nothing to encode, no rescue needed
         {sql, pg_params} = Parameterized.build_static(query.graph, cypher)
-        SQL.query(query.repo, sql, pg_params, log: false, telemetry_event: false)
+        execute_query(query.repo, sql, pg_params, :read)
       end
 
     case result do
@@ -347,14 +376,8 @@ defmodule AshAge.DataLayer do
 
         {:ok, records}
 
-      # {:error, :params_not_json_encodable} needs no dedicated clause:
-      # redact_db_error/1 names the encode failure with a value-free reason.
-      {:error, error} ->
-        {:error,
-         QueryFailed.exception(
-           query: "AGE read query",
-           reason: redact_db_error(error)
-         )}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -424,7 +447,7 @@ defmodule AshAge.DataLayer do
     with :ok <- aggregate_field_rangeable?(resource, agg) do
       {cypher, params} = AshAge.Query.aggregate_cypher(query, agg, label)
 
-      case build_and_query(query.repo, query.graph, cypher, params, [{:agg, :agtype}]) do
+      case build_and_query(query.repo, query.graph, cypher, params, :read, agg: :agtype) do
         {:ok, %{rows: [[val_text]]}} ->
           {:ok, AshAge.Query.Aggregate.decode_value(agg.kind, Agtype.decode(val_text))}
 
@@ -433,9 +456,8 @@ defmodule AshAge.DataLayer do
         {:ok, %{rows: []}} ->
           {:ok, AshAge.Query.Aggregate.decode_value(agg.kind, 0)}
 
-        {:error, error} ->
-          {:error,
-           QueryFailed.exception(query: "AGE aggregate query", reason: redact_db_error(error))}
+        {:error, _} = error ->
+          error
       end
     end
   end
@@ -488,19 +510,14 @@ defmodule AshAge.DataLayer do
 
         case encode_check(props) do
           {:error, attr} ->
-            {:error,
-             CreateFailed.exception(resource: resource, reason: encode_error_reason(attr))}
+            {:error, encode_error(attr)}
 
           :ok ->
             create_vertex(resource, repo, label, graph, props)
         end
 
       {:error, :tenant_required} ->
-        {:error,
-         CreateFailed.exception(
-           resource: resource,
-           reason: "multitenancy tenant required for :context write"
-         )}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -518,7 +535,7 @@ defmodule AshAge.DataLayer do
         "CREATE (n:#{label}) SET #{set_clauses} RETURN n"
       end
 
-    case build_and_query(repo, graph, cypher, props) do
+    case build_and_query(repo, graph, cypher, props, :write) do
       {:ok, %{rows: [[vertex_text]]}} ->
         attribute_map = Info.attribute_map(resource)
         attribute_types = Info.attribute_types(resource)
@@ -530,12 +547,8 @@ defmodule AshAge.DataLayer do
 
         {:ok, struct(resource, attrs)}
 
-      {:error, error} ->
-        {:error,
-         CreateFailed.exception(
-           resource: resource,
-           reason: redact_db_error(error)
-         )}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -568,8 +581,7 @@ defmodule AshAge.DataLayer do
             run_bulk_create(resource, entries, opts)
 
           attr ->
-            {:error,
-             CreateFailed.exception(resource: resource, reason: encode_error_reason(attr))}
+            {:error, encode_error(attr)}
         end
 
       {result,
@@ -630,11 +642,7 @@ defmodule AshAge.DataLayer do
         end
 
       {:error, :tenant_required} ->
-        {:error,
-         CreateFailed.exception(
-           resource: resource,
-           reason: "multitenancy tenant required for :context write"
-         )}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -676,19 +684,14 @@ defmodule AshAge.DataLayer do
 
         case encode_check(changed_attrs) do
           {:error, attr} ->
-            {:error,
-             UpdateFailed.exception(resource: resource, reason: encode_error_reason(attr))}
+            {:error, encode_error(attr)}
 
           :ok ->
             update_vertex(resource, changeset, repo, label, graph, changed_attrs)
         end
 
       {:error, :tenant_required} ->
-        {:error,
-         UpdateFailed.exception(
-           resource: resource,
-           reason: "multitenancy tenant required for :context write"
-         )}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -766,7 +769,7 @@ defmodule AshAge.DataLayer do
     decode_update_result(
       resource,
       redacted_filter(pk),
-      build_and_query(repo, graph, cypher, params)
+      build_and_query(repo, graph, cypher, params, :write)
     )
   end
 
@@ -860,7 +863,7 @@ defmodule AshAge.DataLayer do
             decode_destroy_result(
               resource,
               redacted_filter(pk),
-              build_and_query(repo, graph, cypher, params, [{:n, :agtype}])
+              build_and_query(repo, graph, cypher, params, :write, n: :agtype)
             )
 
           {:error, _} ->
@@ -872,11 +875,7 @@ defmodule AshAge.DataLayer do
         end
 
       {:error, :tenant_required} ->
-        {:error,
-         QueryFailed.exception(
-           query: "AGE delete query",
-           reason: "multitenancy tenant required for :context write"
-         )}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -934,19 +933,14 @@ defmodule AshAge.DataLayer do
 
         case encode_check(props) do
           {:error, attr} ->
-            {:error,
-             CreateFailed.exception(resource: resource, reason: encode_error_reason(attr))}
+            {:error, encode_error(attr)}
 
           :ok ->
             upsert_vertex(resource, changeset, repo, label, graph, props, identity_fields)
         end
 
       {:error, :tenant_required} ->
-        {:error,
-         CreateFailed.exception(
-           resource: resource,
-           reason: "multitenancy tenant required for :context write"
-         )}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -1003,7 +997,7 @@ defmodule AshAge.DataLayer do
     {where, match_params} = upsert_match_clause(identity_pairs)
     cypher = "MATCH (n:#{label}) WHERE #{where} RETURN count(n) AS c LIMIT 1"
 
-    case build_and_query(repo, graph, cypher, match_params, [{:c, :agtype}]) do
+    case build_and_query(repo, graph, cypher, match_params, :read, c: :agtype) do
       {:ok, %{rows: [[count_text]]}} -> {:ok, Agtype.decode(count_text)}
       {:ok, %{rows: []}} -> {:ok, 0}
       {:error, _} = error -> error
@@ -1044,7 +1038,7 @@ defmodule AshAge.DataLayer do
     decode_update_result(
       resource,
       redacted_filter(identity_pairs),
-      build_and_query(repo, graph, cypher, params)
+      build_and_query(repo, graph, cypher, params, :write)
     )
   end
 
@@ -1112,13 +1106,12 @@ defmodule AshAge.DataLayer do
   defp destroy_query_delete(query, label) do
     {cypher, params} = AshAge.Query.delete_cypher(query, label)
 
-    case build_and_query(query.repo, query.graph, cypher, params) do
+    case build_and_query(query.repo, query.graph, cypher, params, :write) do
       {:ok, _} ->
         :ok
 
-      {:error, error} ->
-        {:error,
-         QueryFailed.exception(query: "AGE destroy_query", reason: redact_db_error(error))}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1202,8 +1195,7 @@ defmodule AshAge.DataLayer do
     if Ash.Resource.Info.multitenancy_strategy(resource) == :attribute and
          not Ash.Resource.Info.multitenancy_global?(resource) and
          tenant in [nil, ""] do
-      {:error,
-       UpdateFailed.exception(resource: resource, reason: "tenant required for update_many")}
+      {:error, TenantRequired.exception(resource: resource)}
     else
       update_many_grouped(resource, changesets, opts, tenant, label)
     end
@@ -1228,8 +1220,7 @@ defmodule AshAge.DataLayer do
       {:error, :tenant_required} ->
         # :context multitenancy with a nil/blank tenant: there is no global graph
         # to fall back to — fail CLOSED (no silent cross-tenant write).
-        {:error,
-         UpdateFailed.exception(resource: resource, reason: "tenant required for update_many")}
+        {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
@@ -1322,16 +1313,12 @@ defmodule AshAge.DataLayer do
   defp read_update_many_matches(query, resource) do
     {cypher, params} = AshAge.Query.to_cypher(query)
 
-    case build_and_query(query.repo, query.graph, cypher, params, [{:n, :agtype}]) do
+    case build_and_query(query.repo, query.graph, cypher, params, :read, n: :agtype) do
       {:ok, %{rows: rows}} ->
         fail_closed_on_duplicate_pk(resource, decode_records(resource, rows))
 
-      {:error, error} ->
-        {:error,
-         QueryFailed.exception(
-           query: "AGE update_many no-op read",
-           reason: redact_db_error(error)
-         )}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1637,7 +1624,7 @@ defmodule AshAge.DataLayer do
   defp precheck_no_duplicate_pk(query, label, pk_fields, resource) do
     {check_cypher, check_params} = AshAge.Query.duplicate_pk_cypher(query, label, pk_fields)
 
-    case build_and_query(query.repo, query.graph, check_cypher, check_params) do
+    case build_and_query(query.repo, query.graph, check_cypher, check_params, :read) do
       {:ok, %{rows: []}} ->
         :ok
 
@@ -1649,9 +1636,8 @@ defmodule AshAge.DataLayer do
              "bulk update would match multiple rows for one primary key (duplicate rows in graph?)"
          )}
 
-      {:error, error} ->
-        {:error,
-         QueryFailed.exception(query: "AGE duplicate-PK precheck", reason: redact_db_error(error))}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1674,7 +1660,7 @@ defmodule AshAge.DataLayer do
     where_params = Map.drop(where_params, Map.keys(changed_attrs))
     params = changed_attrs |> Map.merge(where_params) |> Map.merge(atomic_params)
 
-    case build_and_query(query.repo, query.graph, cypher, params, [{:n, :agtype}]) do
+    case build_and_query(query.repo, query.graph, cypher, params, :write, n: :agtype) do
       {:ok, %{rows: rows}} ->
         decoded = decode_records(resource, rows)
 
@@ -1691,8 +1677,8 @@ defmodule AshAge.DataLayer do
           bulk_update_result(resource, decoded, return_records?)
         end
 
-      {:error, error} ->
-        {:error, QueryFailed.exception(query: "AGE update_query", reason: redact_db_error(error))}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1715,16 +1701,16 @@ defmodule AshAge.DataLayer do
 
   @impl true
   def transaction(resource, fun, _timeout \\ nil, _reason \\ nil) do
-    repo = Info.repo(resource)
-    # credo:disable-for-next-line Credo.Check.Refactor.Apply
-    apply(repo, :transaction, [fun])
+    run_transaction(Info.repo(resource), fun)
   end
 
   @impl true
   def in_transaction?(resource) do
     repo = Info.repo(resource)
-    # credo:disable-for-next-line Credo.Check.Refactor.Apply
-    apply(repo, :in_transaction?, [])
+    repo.in_transaction?()
+  rescue
+    error in RuntimeError ->
+      if repo_lookup_error?(error), do: false, else: reraise(error, __STACKTRACE__)
   end
 
   @impl true
@@ -1963,9 +1949,7 @@ defmodule AshAge.DataLayer do
     {:error, StaleRecord.exception(resource: resource, filter: filter)}
   end
 
-  defp decode_update_result(resource, _filter, {:error, error}) do
-    {:error, UpdateFailed.exception(resource: resource, reason: redact_db_error(error))}
-  end
+  defp decode_update_result(_resource, _filter, {:error, _} = error), do: error
 
   # Decodes the AGE result of a destroy's `MATCH ... DETACH DELETE n RETURN n`. At
   # least one returned vertex means a row was deleted; an empty result means the
@@ -1977,32 +1961,94 @@ defmodule AshAge.DataLayer do
     {:error, StaleRecord.exception(resource: resource, filter: filter)}
   end
 
-  defp decode_destroy_result(_resource, _filter, {:error, error}) do
-    {:error, QueryFailed.exception(query: "AGE delete query", reason: redact_db_error(error))}
-  end
+  defp decode_destroy_result(_resource, _filter, {:error, _} = error), do: error
 
   @doc false
-  # Redacts a Postgrex error into a value-free reason string. Postgres `DETAIL`
-  # lines echo the offending values (e.g. "Key (email)=(a@b.com) already exists"),
-  # so we surface only the SQLSTATE name (and constraint identifier when present),
-  # never the free-text message/detail/query.
   def redact_db_error(:params_not_json_encodable),
     do: "query parameters not JSON-encodable (raw binary in a non-binary-typed value?)"
 
-  def redact_db_error(%Postgrex.Error{postgres: %{code: code} = pg}) do
-    case Map.get(pg, :constraint) do
-      nil -> "database error (#{code})"
-      constraint -> "database error (#{code}, constraint: #{constraint})"
+  def redact_db_error(_other), do: "database error"
+
+  @doc false
+  def normalize_db_error(%module{} = error, _kind)
+      when module in [
+             CreateFailed,
+             InvalidAttribute,
+             InvalidChanges,
+             InvalidFilterValue,
+             QueryFailed,
+             StaleRecord,
+             TenantRequired,
+             UnknownError,
+             UnsupportedFilter,
+             UpdateFailed
+           ],
+      do: error
+
+  def normalize_db_error(:params_not_json_encodable = reason, kind),
+    do: invalid_query_input(kind, redact_db_error(reason))
+
+  def normalize_db_error(%Postgrex.Error{postgres: %{code: code}}, kind)
+      when kind in [:write, :raw] and is_map_key(@constraint_messages, code),
+      do: InvalidChanges.exception(message: Map.fetch!(@constraint_messages, code))
+
+  def normalize_db_error(%Postgrex.Error{postgres: %{code: code}}, kind)
+      when code in @input_codes and kind != :setup,
+      do: invalid_query_input(kind, "database rejected the input value")
+
+  def normalize_db_error(error, _kind), do: UnknownError.exception(error: redact_db_error(error))
+
+  defp invalid_query_input(:write, message), do: InvalidChanges.exception(message: message)
+  defp invalid_query_input(_kind, message), do: InvalidFilterValue.exception(message: message)
+
+  @doc false
+  def execute_query(repo, sql, params, kind) do
+    case SQL.query(repo, sql, params, log: false, telemetry_event: false) do
+      {:ok, _} = result -> result
+      {:error, error} -> {:error, normalize_db_error(error, kind)}
+    end
+  rescue
+    error -> handle_database_exception(error, kind, __STACKTRACE__)
+  catch
+    :exit, {reason, {DBConnection.Holder, :checkout, _args}} ->
+      {:error, normalize_db_error(reason, kind)}
+  end
+
+  defp run_transaction(repo, fun) do
+    case repo.transaction(fun) do
+      {:error, %module{} = error} when module in @driver_errors ->
+        {:error, normalize_db_error(error, :write)}
+
+      {:error, :rollback} ->
+        {:error, normalize_db_error(:rollback, :write)}
+
+      {:ok, {:error, %module{} = error}} when module in @driver_errors ->
+        {:ok, {:error, normalize_db_error(error, :write)}}
+
+      result ->
+        result
+    end
+  rescue
+    error -> handle_database_exception(error, :write, __STACKTRACE__)
+  catch
+    :exit, {reason, {DBConnection.Holder, :checkout, _args}} ->
+      {:error, normalize_db_error(reason, :write)}
+  end
+
+  defp handle_database_exception(%module{} = error, kind, _stacktrace)
+       when module in @driver_errors,
+       do: {:error, normalize_db_error(error, kind)}
+
+  defp handle_database_exception(error, kind, stacktrace) do
+    if repo_lookup_error?(error) do
+      {:error, normalize_db_error(error, kind)}
+    else
+      reraise error, stacktrace
     end
   end
 
-  def redact_db_error(%Postgrex.Error{}), do: "database connection error"
-
-  # Any other error term (e.g. %DBConnection.ConnectionError{} when the pool is
-  # exhausted or the connection drops) is redacted to a value-free generic reason
-  # rather than crashing the callback with a CaseClauseError — a crash would
-  # surface a stacktrace that can echo the query or its bound values.
-  def redact_db_error(_other), do: "database error"
+  defp repo_lookup_error?(%RuntimeError{message: "could not lookup Ecto repo " <> _}), do: true
+  defp repo_lookup_error?(_error), do: false
 
   @doc false
   # Pre-checks that every serialized property is JSON-encodable, returning the
@@ -2032,23 +2078,15 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  defp encode_error_reason(attr) do
-    "attribute #{inspect(attr)} is not JSON-encodable (raw binary nested in a " <>
-      ":map/:list value? encode it app-side, e.g. Base.encode64, or store it " <>
-      "in a :binary-typed attribute)"
+  defp encode_error(attr) do
+    InvalidAttribute.exception(field: attr, message: redact_db_error(:params_not_json_encodable))
   end
 
   @doc false
-  # The data layer's build+execute seam: a non-JSON-encodable param fails closed
-  # as a value-free tuple BEFORE any SQL runs, instead of a raise (whose message
-  # embeds the bytes — AGENTS.md rule 5) crossing the callback boundary. The
-  # rescue classifier itself lives ONCE in Parameterized.safe_build/4. Public so
-  # the unit suite can poison the params without a DB (the failure happens at
-  # build time, before the repo is touched).
-  def build_and_query(repo, graph, cypher, params, return_types \\ [{:v, :agtype}]) do
+  def build_and_query(repo, graph, cypher, params, kind, return_types \\ [v: :agtype]) do
     case Parameterized.safe_build(graph, cypher, params, return_types) do
-      {:ok, {sql, pg_params}} -> SQL.query(repo, sql, pg_params, log: false, telemetry_event: false)
-      {:error, :params_not_json_encodable} = error -> error
+      {:ok, {sql, pg_params}} -> execute_query(repo, sql, pg_params, kind)
+      {:error, reason} -> {:error, normalize_db_error(reason, kind)}
     end
   end
 
@@ -2141,7 +2179,7 @@ defmodule AshAge.DataLayer do
         "UNWIND $rows AS row CREATE (n:#{label}) SET #{set_clause} RETURN n"
       end
 
-    case build_and_query(repo, graph, cypher, %{"rows" => rows}) do
+    case build_and_query(repo, graph, cypher, %{"rows" => rows}, :write) do
       {:ok, %{rows: result_rows}} ->
         cond do
           not return_records? ->
@@ -2166,8 +2204,8 @@ defmodule AshAge.DataLayer do
             {:ok, decode_bulk_records(resource, group_entries, result_rows)}
         end
 
-      {:error, error} ->
-        {:error, CreateFailed.exception(resource: resource, reason: redact_db_error(error))}
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -2218,14 +2256,6 @@ defmodule AshAge.DataLayer do
   end
 
   @doc false
-  # RLS wrapper. Off → {:ok, fun_result}. On + blank tenant → {:error,
-  # :rls_tenant_required} (fail-closed BEFORE any query). On + tenant → runs fun
-  # inside repo.transaction after set_config; the transaction PINS one connection,
-  # so the GUC and the cypher execute on the same backend. On success returns
-  # {:ok, fun_result}. Any transaction/rollback failure — a set_config rollback,
-  # a bare `{:error, :rollback}` from the driver, or a failed COMMIT — surfaces as
-  # some `{:error, _}` term that unwrap_rls/2 normalizes into a redacted
-  # {:error, %QueryFailed{}}. set_config binds both args as params (never interpolated).
   def with_rls(resource, tenant, repo, fun) do
     case Info.rls_guc(resource) do
       nil ->
@@ -2235,54 +2265,40 @@ defmodule AshAge.DataLayer do
         {:error, :rls_tenant_required}
 
       guc ->
-        repo.transaction(fn -> set_rls_guc_then(guc, tenant, repo, fun) end)
-    end
-  end
-
-  # Runs inside repo.transaction: set the GUC on this pinned connection, then run
-  # fun on the SAME backend. A set_config failure rolls back with a redacted error.
-  defp set_rls_guc_then(guc, tenant, repo, fun) do
-    case SQL.query(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)],
-           log: false,
-           telemetry_event: false
-         ) do
-      {:ok, _} ->
-        fun.()
-
-      {:error, error} ->
-        repo.rollback(
-          QueryFailed.exception(query: "RLS set_config", reason: redact_db_error(error))
-        )
+        rls_transaction(repo, guc, tenant, fn ->
+          case fun.() do
+            {:error, error} -> repo.rollback(error)
+            result -> result
+          end
+        end)
     end
   end
 
   @doc false
-  # Maps with_rls/4's contract to a data-layer callback result.
+  def rls_transaction(repo, guc, tenant, fun) do
+    run_transaction(repo, fn ->
+      case execute_query(
+             repo,
+             "SELECT set_config($1, $2, true)",
+             [guc, to_string(tenant)],
+             :setup
+           ) do
+        {:ok, _} -> fun.()
+        {:error, error} -> repo.rollback(error)
+      end
+    end)
+  end
+
+  @doc false
+  def unwrap_rls({:ok, {:error, %module{} = error}}, _resource) when module in @driver_errors,
+    do: {:error, normalize_db_error(error, :setup)}
+
   def unwrap_rls({:ok, result}, _resource), do: result
 
-  def unwrap_rls({:error, :rls_tenant_required}, resource) do
-    {:error,
-     QueryFailed.exception(
-       query: "RLS-scoped operation",
-       reason: "multitenancy tenant required for RLS-protected #{inspect(resource)}"
-     )}
-  end
+  def unwrap_rls({:error, :rls_tenant_required}, resource),
+    do: {:error, TenantRequired.exception(resource: resource)}
 
-  def unwrap_rls({:error, %{__exception__: true} = exception}, _resource), do: {:error, exception}
-
-  # Catch-all keeps unwrap_rls/2 TOTAL. repo.transaction/2 (db_connection under
-  # ecto_sql) can return a bare `{:error, :rollback}` (or a DBConnection.TransactionError
-  # on a failed COMMIT) that matches none of the clauses above; without this, the
-  # data-layer callback would crash with FunctionClauseError and leak a stacktrace
-  # that can echo the query/values — the exact failure redact_db_error/1 guards
-  # against. The reason is static and value-free: never interpolate the raw error.
-  def unwrap_rls({:error, _other}, _resource) do
-    {:error,
-     QueryFailed.exception(
-       query: "RLS-scoped operation",
-       reason: "database error during RLS-scoped operation"
-     )}
-  end
+  def unwrap_rls({:error, error}, _resource), do: {:error, normalize_db_error(error, :setup)}
 
   # === Telemetry span helpers (value-free metadata only) ===
 

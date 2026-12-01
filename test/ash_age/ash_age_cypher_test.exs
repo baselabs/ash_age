@@ -4,7 +4,7 @@ defmodule AshAge.CypherTest do
   #     directly (empty params -> build_static/3, no $1; non-empty -> build/4, $1);
   #   * the `%{column => decoded}` row shape, via `AshAge.decode_cypher_row/2`.
   # `AshAge.cypher/5`'s DB-touching path — branch selection, `SQL.query`,
-  # `row_count`, and the error -> redacted `QueryFailed` mapping — needs a live
+  # `row_count`, and the structured database error mapping — needs a live
   # repo and is exercised in Task 7's integration test (test/integration/raw_cypher_test.exs).
   use ExUnit.Case, async: true
 
@@ -78,7 +78,7 @@ defmodule AshAge.CypherTest do
   test "cypher/5 fails closed, value-free, on non-JSON-encodable params" do
     secret = <<0, 255, 9>>
 
-    assert {:error, %AshAge.Errors.QueryFailed{} = error} =
+    assert {:error, %Ash.Error.Query.InvalidFilterValue{value: nil} = error} =
              AshAge.cypher(:unused_repo, "g", "RETURN 1", %{"blob" => %{"raw" => secret}}, [
                {:n, :agtype}
              ])

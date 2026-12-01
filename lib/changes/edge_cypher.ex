@@ -11,26 +11,10 @@ defmodule AshAge.Changes.EdgeCypher do
   alias Ash.Error.Changes.InvalidRelationship
   alias Ash.Error.Invalid.TenantRequired
   alias Ash.Resource.Info, as: ResourceInfo
-  alias AshAge.Cypher.Parameterized
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
   alias AshAge.Migration
   alias AshAge.Type.Cast
-
-  @doc false
-  # Wraps Parameterized.safe_build (the one home of the encode-failure rescue
-  # classifier) so a non-JSON-encodable property/param fails closed as a
-  # value-free tuple instead of a raise whose message embeds the bytes
-  # (AGENTS.md rule 5), keeping the edge paths' string-reason error contract.
-  def safe_build(graph, cypher, params, return_types) do
-    case Parameterized.safe_build(graph, cypher, params, return_types) do
-      {:ok, built} ->
-        {:ok, built}
-
-      {:error, :params_not_json_encodable} ->
-        {:error, "edge parameters not JSON-encodable (raw binary in a non-binary-typed value?)"}
-    end
-  end
 
   @doc false
   # Resolves the named edge on the resource, raising if it isn't declared.

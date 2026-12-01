@@ -87,10 +87,8 @@ defmodule AshAge do
 
   alias AshAge.Cypher.Parameterized
   alias AshAge.DataLayer
-  alias AshAge.Errors.QueryFailed
   alias AshAge.Telemetry
   alias AshAge.Type.Agtype
-  alias Ecto.Adapters.SQL
 
   @doc """
   Resolves the AGE graph name for a `:context`-multitenant `resource` and `tenant`.
@@ -147,16 +145,14 @@ defmodule AshAge do
 
       result =
         with {:ok, {sql, pg_params}} <- built,
-             {:ok, %{rows: rows}} <-
-               SQL.query(repo, sql, pg_params, log: false, telemetry_event: false) do
+             {:ok, %{rows: rows}} <- DataLayer.execute_query(repo, sql, pg_params, :raw) do
           {:ok, Enum.map(rows, &decode_row(&1, cols))}
         else
-          {:error, error} ->
-            {:error,
-             QueryFailed.exception(
-               query: "AGE raw cypher",
-               reason: DataLayer.redact_db_error(error)
-             )}
+          {:error, :params_not_json_encodable = reason} ->
+            {:error, DataLayer.normalize_db_error(reason, :raw)}
+
+          {:error, _} = error ->
+            error
         end
 
       {result, %{row_count: row_count(result), result: Telemetry.result_tag(result)}}
@@ -169,18 +165,10 @@ defmodule AshAge do
   connection. The one auditable way to tenant-scope the raw hatch — do not hand-roll
   `set_config`. `guc`/`tenant` reach Postgres only as bound parameters.
 
-  Diverges from the data layer's internal RLS path in two ways a caller must know:
-
-  - **Blank/nil `tenant` does NOT fail closed.** It is `set_config`'d as-is, so the
-    RLS policy's blank-GUC guard yields "no rows visible" rather than an error —
-    a silent empty result, not a raised `:rls_tenant_required`. Pass a real tenant.
-  - **Errors propagate raw** (this uses `SQL.query!`); it does not redact DB errors,
-    unlike the data layer's internal path and unlike `cypher/5` itself (which wraps
-    DB and encode failures in a redacted `QueryFailed`). The caller owns error
-    handling for this wrapper's own `set_config` queries. Note the return
-    ambiguity: a fun that ROLLED BACK makes this wrapper return `{:error, reason}`,
-    indistinguishable from a fun that merely RETURNED `{:error, reason}` — match
-    accordingly.
+  A blank tenant is passed to the RLS policy, whose blank-GUC guard hides all
+  rows. Database failures from setting the GUC or running the transaction
+  return structured Ash errors. Explicit callback rollback reasons are returned
+  as `{:error, reason}`.
   """
   @spec with_tenant_rls(module(), String.t(), term(), (-> result)) ::
           result | {:error, term()}
@@ -188,22 +176,9 @@ defmodule AshAge do
   def with_tenant_rls(repo, guc, tenant, fun) when is_function(fun, 0) do
     _ = AshAge.Migration.validate_guc!(guc)
 
-    case repo.transaction(fn ->
-           SQL.query!(repo, "SELECT set_config($1, $2, true)", [guc, to_string(tenant)],
-             log: false,
-             telemetry_event: false
-           )
-           fun.()
-         end) do
-      {:ok, result} ->
-        result
-
-      # A fun that calls `repo.rollback/1`: surface its reason (the documented
-      # "errors propagate raw" contract) instead of crashing with a MatchError
-      # that discards it. Raises inside the fun re-raise through the repo
-      # transaction untouched.
-      {:error, reason} ->
-        {:error, reason}
+    case DataLayer.rls_transaction(repo, guc, tenant, fun) do
+      {:ok, result} -> result
+      {:error, _} = error -> error
     end
   end
 

@@ -12,6 +12,7 @@ defmodule AshAge.Integration.TraverseTest do
   use AshAge.DataCase, async: false
   @moduletag :integration
 
+  alias Ash.Error.Invalid.TenantRequired
   alias Ecto.Adapters.SQL
 
   # --- non-tenant resource: multi-hop, dedup, directions, UUID key-equality ---
@@ -734,12 +735,8 @@ defmodule AshAge.Integration.TraverseTest do
     refute match?({:ok, [%{descendants: [_ | _]}]}, result),
            "blank-tenant :context traversal returned results (scoping hole): #{inspect(result)}"
 
-    # Fail-closed via OUR guard: resolve_graph returns {:error, %QueryFailed{}}
-    # ("multitenancy tenant required"), which Ash wraps as %Ash.Error.Invalid{}.
-    assert {:error, %Ash.Error.Invalid{errors: errs}} = result
-
-    assert Enum.any?(errs, &match?(%AshAge.Errors.QueryFailed{query: "AGE traversal"}, &1)),
-           "expected our QueryFailed tenant-required guard, got: #{inspect(result)}"
+    assert {:error, %Ash.Error.Invalid{errors: errors}} = result
+    assert Enum.any?(errors, &match?(%TenantRequired{resource: CtxNode}, &1))
   end
 
   # ===================================================================
@@ -779,11 +776,8 @@ defmodule AshAge.Integration.TraverseTest do
         refute match?({:ok, [%{reachable: [_ | _]}]}, result),
                "blank-tenant :attribute traversal returned results (scoping hole): #{inspect(result)}"
 
-        # Fail-closed via OUR guard: resolve_tenant returns {:error, %QueryFailed{}}.
-        assert {:error, %Ash.Error.Invalid{errors: errs}} = result
-
-        assert Enum.any?(errs, &match?(%AshAge.Errors.QueryFailed{query: "AGE traversal"}, &1)),
-               "expected our QueryFailed tenant-required guard, got: #{inspect(result)}"
+        assert {:error, %Ash.Error.Invalid{errors: errors}} = result
+        assert Enum.any?(errors, &match?(%TenantRequired{resource: TNode}, &1))
       end,
       vlabels: ["TNode"],
       elabels: ["LINK"]

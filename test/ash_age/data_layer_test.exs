@@ -1,9 +1,12 @@
 defmodule AshAge.DataLayerTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Changes.StaleRecord
+  alias Ash.Error.Invalid.TenantRequired
+  alias Ash.Error.Query.InvalidFilterValue
+  alias Ash.Error.Unknown.UnknownError
   alias AshAge.DataLayer
   alias AshAge.DataLayer.Info
-  alias AshAge.Errors.QueryFailed
   alias AshAge.Query
 
   # A struct with NO Jason.Encoder impl, local to this suite: no dependency
@@ -54,6 +57,47 @@ defmodule AshAge.DataLayerTest do
       uuid_primary_key(:id)
       attribute(:tenant_id, :uuid, public?: true)
     end
+  end
+
+  defmodule UnstartedRepo do
+    use Ecto.Repo, otp_app: :ash_age, adapter: Ecto.Adapters.Postgres
+  end
+
+  defmodule UnavailableResource do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:unavailable_repo)
+      repo(UnstartedRepo)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+    end
+
+    actions do
+      defaults([:read, :create])
+    end
+  end
+
+  test "reads and upsert existence checks return the same error for an unavailable repo" do
+    assert {:error, %Ash.Error.Unknown{errors: [%UnknownError{error: "database error"}]}} =
+             Ash.read(UnavailableResource)
+
+    changeset = Ash.Changeset.for_create(UnavailableResource, :create, %{})
+
+    assert {:error, %UnknownError{error: "database error"}} =
+             DataLayer.upsert(UnavailableResource, changeset, [:id], nil)
+  end
+
+  test "RLS transactions return a value-free error for an unavailable repo" do
+    assert {:error, %UnknownError{error: "database error"}} =
+             AshAge.with_tenant_rls(UnstartedRepo, "ash_age.tenant_id", "org", fn ->
+               flunk("transaction must start before the callback runs")
+             end)
   end
 
   describe "set_clauses/1" do
@@ -164,22 +208,35 @@ defmodule AshAge.DataLayerTest do
       assert {:ok, :x} = DataLayer.unwrap_rls({:ok, {:ok, :x}}, RlsResource)
       assert :ok == DataLayer.unwrap_rls({:ok, :ok}, RlsResource)
 
-      assert {:error, %QueryFailed{}} =
+      assert {:error, %TenantRequired{resource: RlsResource}} =
                DataLayer.unwrap_rls({:error, :rls_tenant_required}, RlsResource)
     end
 
-    test "unwrap_rls passes a built exception through unchanged" do
-      err = QueryFailed.exception(query: "q", reason: "boom")
-      assert {:error, ^err} = DataLayer.unwrap_rls({:error, err}, RlsResource)
+    test "RLS rollback preserves stale records and tenant errors" do
+      for error <- [
+            StaleRecord.exception(resource: RlsResource, filter: %{id: "[REDACTED]"}),
+            TenantRequired.exception(resource: RlsResource)
+          ] do
+        assert {:error, ^error} = DataLayer.unwrap_rls({:error, error}, RlsResource)
+      end
     end
 
-    test "unwrap_rls is total: a bare driver rollback becomes a redacted QueryFailed (no leak)" do
-      assert {:error, %QueryFailed{reason: reason}} =
-               DataLayer.unwrap_rls({:error, :rollback}, RlsResource)
+    test "RLS rollback returns an unknown error for unclassified driver failures" do
+      for reason <- [
+            :rollback,
+            %DBConnection.ConnectionError{message: "private connection detail"},
+            %Postgrex.Error{postgres: %{code: :insufficient_privilege, detail: "private detail"}}
+          ] do
+        assert {:error, %UnknownError{error: "database error"}} =
+                 DataLayer.unwrap_rls({:error, reason}, RlsResource)
+      end
+    end
 
-      # Value-free reason — must not echo the raw error term.
-      assert is_binary(reason)
-      refute reason =~ "rollback"
+    test "RLS unwrapping classifies driver errors returned by the query" do
+      failure = %DBConnection.ConnectionError{message: "private connection detail"}
+
+      assert {:error, %UnknownError{error: "database error"}} =
+               DataLayer.unwrap_rls({:ok, {:error, failure}}, RlsResource)
     end
 
     test "set_context/3 stashes context.private.tenant onto the query" do
@@ -242,24 +299,26 @@ defmodule AshAge.DataLayerTest do
       # implement it for a struct defined only in this suite.
       # Jason.encode! raises Protocol.UndefinedError (NOT EncodeError) here, with
       # the value inspected into the message — must be redacted the same way
-      assert {:error, :params_not_json_encodable} =
-               AshAge.DataLayer.build_and_query(
+      assert {:error, %InvalidFilterValue{value: nil}} =
+               DataLayer.build_and_query(
                  AshAge.TestRepo,
                  :any_graph,
                  "MATCH (n) WHERE n.x = $x RETURN n",
-                 %{"x" => %{"r" => %NeverEncoded{secret: "x"}}}
+                 %{"x" => %{"r" => %NeverEncoded{secret: "x"}}},
+                 :read
                )
     end
 
     test "build_and_query fails closed on poisoned params before touching the repo" do
       # the Jason raise happens at build time, so no DB is needed: a poisoned
       # param map must come back as a value-free tuple, never a raise
-      assert {:error, :params_not_json_encodable} =
-               AshAge.DataLayer.build_and_query(
+      assert {:error, %InvalidFilterValue{value: nil}} =
+               DataLayer.build_and_query(
                  AshAge.TestRepo,
                  :any_graph,
                  "MATCH (n) WHERE n.x = $x RETURN n",
-                 %{"x" => %{"blob" => <<0, 255, 9>>}}
+                 %{"x" => %{"blob" => <<0, 255, 9>>}},
+                 :read
                )
 
       assert AshAge.DataLayer.redact_db_error(:params_not_json_encodable) =~ "not JSON-encodable"

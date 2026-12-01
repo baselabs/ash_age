@@ -35,7 +35,6 @@ defmodule AshAge.Changes.CreateEdge do
   alias AshAge.Migration
   alias AshAge.Telemetry
   alias AshAge.Type.Cast
-  alias Ecto.Adapters.SQL
 
   @impl true
   def change(changeset, opts, _context) do
@@ -112,29 +111,19 @@ defmodule AshAge.Changes.CreateEdge do
   defp create_one(resource, edge, graph, src_key, dest_id, props, tenant) do
     {cypher, params} = build_create(resource, edge, src_key, dest_id, props, tenant)
 
-    case EdgeCypher.safe_build(graph, cypher, params, [{:e, :agtype}]) do
-      {:error, message} ->
-        {:error, InvalidRelationship.exception(relationship: edge.name, message: message)}
+    case DataLayer.build_and_query(Info.repo(resource), graph, cypher, params, :write, e: :agtype) do
+      {:ok, %{num_rows: n}} when n >= 1 ->
+        {:ok, :created}
 
-      {:ok, {sql, pg_params}} ->
-        case SQL.query(Info.repo(resource), sql, pg_params, log: false, telemetry_event: false) do
-          {:ok, %{num_rows: n}} when n >= 1 ->
-            {:ok, :created}
+      {:ok, %{num_rows: 0}} ->
+        {:error,
+         InvalidRelationship.exception(
+           relationship: edge.name,
+           message: "destination not found in the source's graph/tenant scope"
+         )}
 
-          {:ok, %{num_rows: 0}} ->
-            {:error,
-             InvalidRelationship.exception(
-               relationship: edge.name,
-               message: "destination not found in the source's graph/tenant scope"
-             )}
-
-          {:error, error} ->
-            {:error,
-             InvalidRelationship.exception(
-               relationship: edge.name,
-               message: DataLayer.redact_db_error(error)
-             )}
-        end
+      {:error, _} = error ->
+        error
     end
   end
 

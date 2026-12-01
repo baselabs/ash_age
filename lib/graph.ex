@@ -3,7 +3,7 @@ defmodule AshAge.Graph do
   Helper functions for AGE graph management.
   """
 
-  alias Ecto.Adapters.SQL
+  alias AshAge.DataLayer
 
   @doc """
   Checks if an AGE graph exists in the database.
@@ -18,7 +18,7 @@ defmodule AshAge.Graph do
     WHERE name = $1
     """
 
-    case SQL.query(repo, query, [graph_name_str], log: false, telemetry_event: false) do
+    case DataLayer.execute_query(repo, query, [graph_name_str], :read) do
       {:ok, %{rows: [[true]]}} -> true
       _ -> false
     end
