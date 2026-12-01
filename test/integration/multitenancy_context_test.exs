@@ -42,6 +42,12 @@ defmodule AshAge.Integration.MultitenancyContextTest do
 
   @tenant_a "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   @tenant_b "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  # The identity test commits rows outside the sandbox, so it uses graphs no
+  # other test in this module reads.
+  @identity_tenants [
+    "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    "dddddddd-dddd-dddd-dddd-dddddddddddd"
+  ]
 
   # Graph teardown is registered at the module (`setup_all`) scope, NOT in the
   # per-test `setup`. `AshAge.DataCase`'s per-test `setup` opens a shared Sandbox
@@ -57,11 +63,13 @@ defmodule AshAge.Integration.MultitenancyContextTest do
   setup_all do
     graph_a = AshAge.tenant_graph(Doc, @tenant_a)
     graph_b = AshAge.tenant_graph(Doc, @tenant_b)
+    identity_graphs = Enum.map(@identity_tenants, &AshAge.tenant_graph(Doc, &1))
 
     on_exit(fn ->
       SQL.Sandbox.unboxed_run(AshAge.TestRepo, fn ->
-        SQL.query!(AshAge.TestRepo, "SELECT ag_catalog.drop_graph('#{graph_a}', true)", [])
-        SQL.query!(AshAge.TestRepo, "SELECT ag_catalog.drop_graph('#{graph_b}', true)", [])
+        for graph <- [graph_a, graph_b | identity_graphs] do
+          SQL.query!(AshAge.TestRepo, "SELECT ag_catalog.drop_graph('#{graph}', true)", [])
+        end
       end)
     end)
 
@@ -109,7 +117,9 @@ defmodule AshAge.Integration.MultitenancyContextTest do
 
   test "each provisioned graph enforces the resource identity independently" do
     SQL.Sandbox.unboxed_run(TestRepo, fn ->
-      for tenant <- [@tenant_a, @tenant_b] do
+      for tenant <- @identity_tenants do
+        graph = AshAge.tenant_graph(Doc, tenant)
+        :ok = Migration.provision_tenant(TestRepo, graph, resources: [Doc])
         assert {:ok, _record} = Ash.create(Doc, %{title: "shared title"}, tenant: tenant)
 
         assert {:error, %Ash.Error.Invalid{errors: errors}} =
