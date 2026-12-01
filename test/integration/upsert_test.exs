@@ -42,6 +42,7 @@ defmodule AshAge.Integration.UpsertTest do
       defaults [:read]
 
       create :create do
+        primary? true
         upsert? true
         upsert_identity :email
       end
@@ -606,13 +607,19 @@ defmodule AshAge.Integration.UpsertTest do
   end
 
   defp write_in_transaction(parent, name, action, email, isolation) do
-    TestRepo.transaction(fn ->
-      if isolation == :serializable, do: exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+    result =
+      TestRepo.transaction(fn ->
+        if isolation == :serializable, do: exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
 
-      %{rows: [[pid]]} = exec("SELECT pg_backend_pid()")
-      send(parent, {:upsert_backend, name, pid})
-      finish_writer(Ash.create(User, %{email: email, name: name}, action: action), parent, name)
-    end)
+        %{rows: [[pid]]} = exec("SELECT pg_backend_pid()")
+        send(parent, {:upsert_backend, name, pid})
+        finish_writer(Ash.create(User, %{email: email, name: name}, action: action), parent, name)
+      end)
+
+    case result do
+      {:error, %Ash.Changeset{} = changeset} -> {:error, Ash.Error.to_error_class(changeset)}
+      result -> result
+    end
   end
 
   defp finish_writer({:ok, record}, parent, "first") do

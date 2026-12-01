@@ -744,7 +744,7 @@ defmodule AshAge.DataLayer do
             set_str = combine_set_clauses(plain_set, atomic_clauses)
 
             emit_update_cypher(
-              {resource, execution},
+              {changeset, execution},
               graph,
               label,
               pk,
@@ -772,7 +772,7 @@ defmodule AshAge.DataLayer do
   end
 
   defp emit_update_cypher(
-         {resource, execution},
+         {changeset, execution},
          graph,
          label,
          pk,
@@ -781,6 +781,7 @@ defmodule AshAge.DataLayer do
          params,
          changed_attrs
        ) do
+    resource = changeset.resource
     write = if set == "", do: "", else: "SET #{set}"
 
     cypher = """
@@ -792,13 +793,17 @@ defmodule AshAge.DataLayer do
 
     with {:ok, {sql, bindings}} <-
            prepare_write(resource, graph, cypher, params, changed_attrs) do
-      decode_update_result(
-        resource,
-        redacted_filter(pk),
-        execute_query(execution, sql, bindings, {:write, resource})
-      )
+      result = execute_query(execution, sql, bindings, {:write, resource})
+      merge_single_update(changeset, decode_update_result(resource, redacted_filter(pk), result))
     end
   end
+
+  defp merge_single_update(changeset, {:ok, record}) do
+    fields = updated_fields(changeset)
+    {:ok, merge_updated_fields(changeset.data, record, fields)}
+  end
+
+  defp merge_single_update(_changeset, {:error, _} = error), do: error
 
   # Translate `changeset.atomics` (keyword list of {attr, expr}) into SET
   # clauses via AshAge.Cypher.Expr, threading `taken` (the param names already
@@ -1101,13 +1106,14 @@ defmodule AshAge.DataLayer do
       changeset.resource
       |> changeset_to_properties(defaults)
       |> Map.drop(excluded)
-      |> Map.merge(picked, fn _key, default, incoming ->
-        if is_nil(incoming), do: default, else: incoming
-      end)
+      |> Map.merge(picked, &prefer_incoming/3)
     else
       picked
     end
   end
+
+  defp prefer_incoming(_key, default, nil), do: default
+  defp prefer_incoming(_key, _default, incoming), do: incoming
 
   defp touch_upsert_defaults?(changeset, opts) do
     opts[:touch_update_defaults?] != false and
@@ -1286,19 +1292,17 @@ defmodule AshAge.DataLayer do
       |> Ash.Query.do_filter(tenant_filter)
       |> Ash.Query.set_tenant(changeset.tenant)
 
-    callback = fn ->
-      if Enum.all?(tenant_filter, fn {field, value} -> Map.fetch!(record, field) == value end) do
-        {:ok, Ash.Resource.put_metadata(record, :upsert_skipped, true)}
-      else
-        {:error,
-         StaleRecord.exception(
-           resource: changeset.resource,
-           filter: redacted_filter(prepared.values)
-         )}
-      end
-    end
+    callback = fn -> return_skipped_record(record, tenant_filter, prepared.values) end
 
     {:upsert_skipped, query, callback}
+  end
+
+  defp return_skipped_record(%resource{} = record, tenant_filter, values) do
+    if Enum.all?(tenant_filter, fn {field, value} -> Map.fetch!(record, field) == value end) do
+      {:ok, Ash.Resource.put_metadata(record, :upsert_skipped, true)}
+    else
+      {:error, StaleRecord.exception(resource: resource, filter: redacted_filter(values))}
+    end
   end
 
   @impl true
@@ -1764,16 +1768,12 @@ defmodule AshAge.DataLayer do
 
     case build_and_query(query, query.graph, cypher, params, {:write, resource}, n: :agtype) do
       {:ok, %{rows: rows}} ->
-        modifying =
-          Map.keys(changeset.attributes) ++
-            Keyword.keys(changeset.atomics) ++ Ash.Resource.Info.primary_key(resource)
-
         update_query_result(
           resource,
           changeset,
           decode_records(resource, rows),
           return_records?,
-          modifying
+          updated_fields(changeset)
         )
 
       {:error, _} = error ->
@@ -1793,17 +1793,24 @@ defmodule AshAge.DataLayer do
   defp atomic_update_result(_resource, original, [_record], []), do: {:ok, [original]}
 
   defp atomic_update_result(_resource, original, [record], modifying) do
-    updated =
-      original
-      |> Map.merge(Map.take(record, modifying))
-      |> Map.update!(:aggregates, &Map.merge(&1, record.aggregates))
-      |> Map.update!(:calculations, &Map.merge(&1, record.calculations))
-
-    {:ok, [updated]}
+    {:ok, [merge_updated_fields(original, record, modifying)]}
   end
 
   defp atomic_update_result(resource, _original, records, _modifying) do
     duplicate_pk_error(resource, length(records))
+  end
+
+  defp updated_fields(changeset) do
+    resource = changeset.resource
+    attributes = Map.keys(changeset.attributes) -- Info.skip(resource)
+    attributes ++ Keyword.keys(changeset.atomics) ++ Ash.Resource.Info.primary_key(resource)
+  end
+
+  defp merge_updated_fields(original, record, fields) do
+    original
+    |> Map.merge(Map.take(record, fields))
+    |> Map.update!(:aggregates, &Map.merge(&1, record.aggregates))
+    |> Map.update!(:calculations, &Map.merge(&1, record.calculations))
   end
 
   # Decode the vertices returned by a query.
@@ -1839,8 +1846,9 @@ defmodule AshAge.DataLayer do
   end
 
   @impl true
-  def in_transaction?(resource) do
-    %{repo: repo} = Info.execution(resource)
+  def in_transaction?(resource), do: repo_in_transaction?(Info.execution(resource).repo)
+
+  defp repo_in_transaction?(repo) do
     repo.in_transaction?()
   rescue
     error in RuntimeError ->
@@ -2212,7 +2220,7 @@ defmodule AshAge.DataLayer do
   end
 
   defp in_write_transaction(%{repo: repo} = execution, operation) do
-    if repo.in_transaction?() do
+    if repo_in_transaction?(repo) do
       operation.()
     else
       run_transaction(execution, fn -> rollback_on_error(repo, operation.()) end)

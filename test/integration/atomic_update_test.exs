@@ -89,22 +89,24 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     end)
   end
 
-  test "an atomic update preserves a loaded relationship on the input record" do
-    with_graph(:itest_atomic_update, fn ->
-      parent = Ash.create!(Counter, %{count: 10})
-      child = Ash.create!(Counter, %{count: 1, parent_id: parent.id})
-      child = Ash.load!(child, :parent)
-      assert child.parent.id == parent.id
+  for atomic_upgrade? <- [false, true] do
+    test "an atomic update preserves a loaded relationship with atomic upgrade #{atomic_upgrade?}" do
+      with_graph(:itest_atomic_update, fn ->
+        parent = Ash.create!(Counter, %{count: 10})
+        child = Ash.create!(Counter, %{count: 1, parent_id: parent.id})
+        child = Ash.load!(child, :parent)
+        assert child.parent.id == parent.id
 
-      updated =
-        child
-        |> Ash.Changeset.for_update(:update)
-        |> Ash.Changeset.atomic_update(:count, plus(1))
-        |> Ash.update!()
+        updated =
+          child
+          |> Ash.Changeset.for_update(:update)
+          |> Ash.Changeset.atomic_update(:count, plus(1))
+          |> Ash.update!(authorize?: false, atomic_upgrade?: unquote(atomic_upgrade?))
 
-      assert updated.count == 2
-      assert updated.parent == child.parent
-    end)
+        assert updated.count == 2
+        assert updated.parent == child.parent
+      end)
+    end
   end
 
   test "a bulk no-op returns the matched slice unchanged" do
