@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apply the update query's scope to no-op atomic updates and return matched records when requested.
+- Preserve already-loaded fields and relationships when applying a single-record atomic update.
 - Return the vertices deleted by the bulk destroy statement, including sorted and limited queries.
 - Keep optional edge removal actions successful when no destinations are supplied.
 - Corrected the ash_hooks webhooks guide to the ash_hooks API.

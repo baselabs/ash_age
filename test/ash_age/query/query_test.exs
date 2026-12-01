@@ -109,9 +109,6 @@ defmodule AshAge.QueryTest do
 
   describe "update_cypher/3" do
     test "a sorted+limited query emits ORDER BY before LIMIT (deterministic slice)" do
-      # Cross-vendor closeout finding: SKIP/LIMIT without ORDER BY selected an
-      # arbitrary slice. The sort must precede SKIP/LIMIT so a sorted+limited
-      # bulk_update updates the deterministically-first N rows.
       q = query(sort: [{:count, :desc}], limit: 2)
       {cypher, _} = Query.update_cypher(q, :Person, "n.`name` = $name")
 

@@ -815,8 +815,8 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  # Combine plain-attr SET clauses with atomic SET clauses. Plain may be empty
-  # (atomic-only update); atomics list is non-empty at the call site.
+  # Atomic clauses follow plain assignments so an atomic change takes precedence.
+  defp combine_set_clauses(plain, []), do: plain
   defp combine_set_clauses("", atomic_clauses), do: Enum.join(atomic_clauses, ", ")
 
   defp combine_set_clauses(plain, atomic_clauses),
@@ -1245,48 +1245,7 @@ defmodule AshAge.DataLayer do
         query = scope_to_tenant(query, resource, tenant)
         query = scope_to_group_pks(query, resource, group_changesets)
 
-        if no_op_changeset?(resource, representative) do
-          # A no-op group (no atomics AND no plain attrs): run a READ with the
-          # filter + tenant + PK scope and return the matched records UNCHANGED.
-          # The filter gates the result (a filter-carrying no-op — optimistic
-          # lock, policy filter — excludes denied rows, which Ash then classifies
-          # stale, correctly); matching records are returned so Ash does not mark
-          # them stale. This is the honest path between a bare `:ok` (Ash reads
-          # as all-stale) and an early return of the inputs (which bypassed the
-          # filter — cross-vendor delta-2 finding). No SET, no write.
-          read_update_many_matches(query, resource)
-        else
-          # Delegate to the bulk-update machinery. representative carries the
-          # group's shared atomics + plain attrs; update_query_body translates both.
-          update_query_body(query, representative, resource, opts)
-        end
-    end
-  end
-
-  # A no-op group: no atomics AND no EFFECTIVE plain attrs. Keyed on the
-  # EFFECTIVE changed attrs (changeset_to_properties, which rejects `age skip`
-  # attrs), NOT raw `changeset.attributes` — a changeset modifying only skip-
-  # listed attrs has non-empty `attributes` but empty `changed_attrs`, and must
-  # still take the no-op read path or Ash marks the existing rows stale
-  # (cross-vendor delta-4 finding).
-  defp no_op_changeset?(resource, changeset) do
-    changeset.atomics == [] and map_size(changeset_to_properties(resource, changeset)) == 0
-  end
-
-  # The no-op read: `MATCH (n:L) WHERE <filter + tenant + PK> RETURN n`, decode,
-  # fail-closed on a duplicate-PK anomaly (AGE enforces no uniqueness — one input
-  # PK matching 2+ rows is an integrity violation). No SET, no write — only
-  # verifies which inputs match (filter + existence) so Ash can classify them
-  # (matching → success-unchanged, excluded/missing → stale).
-  defp read_update_many_matches(query, resource) do
-    {cypher, params} = AshAge.Query.to_cypher(query)
-
-    case build_and_query(query.repo, query.graph, cypher, params, :read, n: :agtype) do
-      {:ok, %{rows: rows}} ->
-        fail_closed_on_duplicate_pk(resource, decode_records(resource, rows))
-
-      {:error, _} = error ->
-        error
+        update_query_body(query, representative, resource, opts)
     end
   end
 
@@ -1473,14 +1432,6 @@ defmodule AshAge.DataLayer do
   defp update_query_body(query, changeset, resource, opts) do
     label = validated_label(resource)
     return_records? = Map.get(opts, :return_records?, false)
-    # Ash can reroute a single-record `Ash.update/2` through update_query. That path
-    # sets `context[:data_layer][:use_atomic_update_data?]` and keeps the real
-    # record in `changeset.data` (the true bulk path sends OriginalDataNotAvailable
-    # + no such flag). The single-record contract (update.ex:210) pattern-matches
-    # `records: [record]` — exactly one — so a multi-row match must fail CLOSED
-    # here (a duplicate PK in the graph, which AGE does not enforce), not return
-    # 2+ records and crash Ash's wrapper.
-    single_record? = single_record_reroute?(changeset)
 
     changed_attrs = changeset_to_properties(resource, changeset)
     plain_set = set_clauses(changed_attrs)
@@ -1490,25 +1441,8 @@ defmodule AshAge.DataLayer do
     taken = Map.keys(changed_attrs) ++ Map.keys(query.params)
 
     case atomic_set_clauses(resource, changeset, taken) do
-      {:ok, [], atomic_params} ->
-        # No-op when there are no plain attrs either: no atomics AND no changed
-        # attrs → a bare `SET ` is invalid Cypher, so short-circuit with no DB
-        # touch. For a single-record reroute, return the unchanged record (Ash
-        # expects `records: [record]`); for a true bulk no-op, `:ok`.
-        if map_size(changed_attrs) == 0 do
-          noop_result(single_record?, changeset, return_records?)
-        else
-          run_update_query(
-            query,
-            label,
-            plain_set,
-            changed_attrs,
-            atomic_params,
-            resource,
-            return_records?,
-            single_record?
-          )
-        end
+      {:ok, [], _atomic_params} when plain_set == "" ->
+        noop_update_query(query, changeset, resource, return_records?)
 
       {:ok, atomic_clauses, atomic_params} ->
         set_str = combine_set_clauses(plain_set, atomic_clauses)
@@ -1521,7 +1455,7 @@ defmodule AshAge.DataLayer do
           atomic_params,
           resource,
           return_records?,
-          single_record?
+          changeset
         )
 
       {:error, _} ->
@@ -1533,20 +1467,12 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  # Ash's single-record update reroute: `use_atomic_update_data?` is set in the
-  # data-layer context AND `changeset.data` is the real record (not the
-  # OriginalDataNotAvailable sentinel the true bulk path sends). Either signal
-  # identifies the reroute; require the flag (the documented marker).
-  defp single_record_reroute?(changeset) do
-    changeset.context[:data_layer][:use_atomic_update_data?] == true
-  end
+  defp noop_update_query(_query, _changeset, _resource, false), do: :ok
 
-  defp noop_result(true = _single_record?, changeset, _return_records?) do
-    {:ok, [changeset.data]}
-  end
-
-  defp noop_result(false = _single_record?, _changeset, _return_records?) do
-    :ok
+  defp noop_update_query(query, changeset, resource, true) do
+    with {:ok, records} <- run_query_body(query, resource) do
+      update_query_result(resource, changeset, records, true, [])
+    end
   end
 
   defp run_update_query(
@@ -1557,7 +1483,7 @@ defmodule AshAge.DataLayer do
          atomic_params,
          resource,
          return_records?,
-         single_record?
+         changeset
        ) do
     pk_fields = Ash.Resource.Info.primary_key(resource)
 
@@ -1584,7 +1510,7 @@ defmodule AshAge.DataLayer do
         atomic_params,
         resource,
         return_records?,
-        single_record?
+        changeset
       )
     end
   end
@@ -1617,7 +1543,7 @@ defmodule AshAge.DataLayer do
          atomic_params,
          resource,
          return_records?,
-         single_record?
+         changeset
        ) do
     {cypher, where_params} = AshAge.Query.update_cypher(query, label, set_str)
 
@@ -1630,29 +1556,49 @@ defmodule AshAge.DataLayer do
 
     case build_and_query(query.repo, query.graph, cypher, params, :write, n: :agtype) do
       {:ok, %{rows: rows}} ->
-        decoded = decode_records(resource, rows)
+        modifying =
+          Map.keys(changeset.attributes) ++
+            Keyword.keys(changeset.atomics) ++ Ash.Resource.Info.primary_key(resource)
 
-        if single_record? and length(decoded) > 1 do
-          # Defense-in-depth + Ash contract: the pre-write check should have
-          # caught a duplicate, but a concurrent insert between check and SET
-          # could slip through; Ash's per-record wrapper requires exactly one
-          # record regardless (update.ex:210).
-          duplicate_pk_error(resource, length(decoded))
-        else
-          # Bulk path. The pre-write check already rejected duplicate-PK writes;
-          # the post-write fail_closed_on_duplicate_pk here is defense-in-depth
-          # for the same check→SET race (returns the records, or :ok).
-          bulk_update_result(resource, decoded, return_records?)
-        end
+        update_query_result(
+          resource,
+          changeset,
+          decode_records(resource, rows),
+          return_records?,
+          modifying
+        )
 
       {:error, _} = error ->
         error
     end
   end
 
-  # Multi-row vertex decode (the read-path pattern from run_query_body). NOT the
-  # single-row decode_update_result/3 (whose [_, _|_] clause errors on 2+ rows as
-  # a per-record duplicate-PK guard — plan-review S3).
+  defp update_query_result(resource, changeset, records, return_records?, modifying) do
+    if changeset.context[:data_layer][:use_atomic_update_data?] do
+      atomic_update_result(resource, changeset.data, records, modifying)
+    else
+      bulk_update_result(resource, records, return_records?)
+    end
+  end
+
+  defp atomic_update_result(_resource, _original, [], _modifying), do: {:ok, []}
+  defp atomic_update_result(_resource, original, [_record], []), do: {:ok, [original]}
+
+  defp atomic_update_result(_resource, original, [record], modifying) do
+    updated =
+      original
+      |> Map.merge(Map.take(record, modifying))
+      |> Map.update!(:aggregates, &Map.merge(&1, record.aggregates))
+      |> Map.update!(:calculations, &Map.merge(&1, record.calculations))
+
+    {:ok, [updated]}
+  end
+
+  defp atomic_update_result(resource, _original, records, _modifying) do
+    duplicate_pk_error(resource, length(records))
+  end
+
+  # Decode the vertices returned by a query.
   defp decode_records(resource, rows) do
     attribute_map = Info.attribute_map(resource)
     attribute_types = Info.attribute_types(resource)

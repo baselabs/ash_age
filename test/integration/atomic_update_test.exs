@@ -29,8 +29,14 @@ defmodule AshAge.Integration.AtomicUpdateTest do
       attribute :name, :string, public?: true
     end
 
+    relationships do
+      belongs_to :parent, __MODULE__ do
+        public? true
+      end
+    end
+
     actions do
-      default_accept [:count, :name]
+      default_accept [:count, :name, :parent_id]
       defaults [:read, update: :*, create: :*]
     end
   end
@@ -66,6 +72,59 @@ defmodule AshAge.Integration.AtomicUpdateTest do
   defp plus(n, resource \\ Counter), do: %Plus{left: ref(resource), right: n}
   defp minus(n), do: %Minus{left: ref(Counter), right: n}
   defp times(n), do: %Times{left: ref(Counter), right: n}
+
+  test "a no-op update is stale when its filter excludes the record" do
+    with_graph(:itest_atomic_update, fn ->
+      counter = Ash.create!(Counter, %{count: 10, name: "counter"})
+      changeset = Ash.Changeset.for_update(counter, :update)
+
+      assert {:ok, %{id: id, count: 10}} = Ash.update(Ash.Changeset.filter(changeset, count: 10))
+      assert id == counter.id
+
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Ash.update(Ash.Changeset.filter(changeset, count: 20))
+
+      assert Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+    end)
+  end
+
+  test "an atomic update preserves a loaded relationship on the input record" do
+    with_graph(:itest_atomic_update, fn ->
+      parent = Ash.create!(Counter, %{count: 10})
+      child = Ash.create!(Counter, %{count: 1, parent_id: parent.id})
+      child = Ash.load!(child, :parent)
+      assert child.parent.id == parent.id
+
+      updated =
+        child
+        |> Ash.Changeset.for_update(:update)
+        |> Ash.Changeset.atomic_update(:count, plus(1))
+        |> Ash.update!()
+
+      assert updated.count == 2
+      assert updated.parent == child.parent
+    end)
+  end
+
+  test "a bulk no-op returns the matched slice unchanged" do
+    with_graph(:itest_atomic_update, fn ->
+      Ash.create!(Counter, %{count: 1, name: "included"})
+      expected = Ash.create!(Counter, %{count: 2, name: "included"})
+      Ash.create!(Counter, %{count: 3, name: "excluded"})
+
+      query =
+        Counter
+        |> Ash.Query.filter(name == "included")
+        |> Ash.Query.sort(count: :desc)
+        |> Ash.Query.limit(1)
+
+      assert %Ash.BulkResult{status: :success, records: [matched]} =
+               Ash.bulk_update!(query, :update, %{}, strategy: [:atomic], return_records?: true)
+
+      assert matched.id == expected.id
+      assert matched.count == expected.count
+    end)
+  end
 
   describe "atomic updates (per-record update/2 path)" do
     test "atomic increment applies (Tripwire #5 — not silently dropped)" do
@@ -335,8 +394,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
     test "a duplicate-PK-in-graph anomaly fails closed on the default bulk_update path" do
       # AGE enforces no PK uniqueness; a duplicate-PK vertex (external) under a
       # bulk_update filter would SET every physical row. The fail-closed guard
-      # runs on the DEFAULT return_records?: false path too (cross-vendor
-      # delta-7: gating it on return_records? bypassed it here).
+      # runs even when the caller does not request returned records.
       with_graph(:itest_atomic_update, fn ->
         {:ok, c} = Ash.create(Counter, %{count: 5, name: "dup"})
 
