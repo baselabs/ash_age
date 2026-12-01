@@ -218,15 +218,6 @@ defmodule AshAge.DataLayer do
   def can?(_, {:filter_expr, %Ash.Query.BooleanExpression{}}), do: true
   def can?(_, {:filter_expr, %Ash.Query.Not{}}), do: true
 
-  # Ash wraps atomic exprs on `allow_nil?: false` attrs with a validation:
-  # `if is_nil(type(expr, Type, [])) do error(...) else expr end`. AGE is
-  # dynamically typed, so `type/3` unwraps to its inner expr; `error/2` emits
-  # null (its branch only fires when the expr yields nil — a documented gap:
-  # allow_nil? on atomic results isn't DB-enforced for AGE, same class as the
-  # no-PK-uniqueness reality). Without these, Ash rejects every atomic update on
-  # a non-nil attr as `{:not_atomic, "does not support the function type(...)"}`.
-  def can?(_, {:filter_expr, %Ash.Query.Function.Type{}}), do: true
-  def can?(_, {:filter_expr, %Ash.Query.Function.Error{}}), do: true
   # String predicates (case-sensitive forms; :ci_string attributes and CiString
   # values fail closed in Filter.translate — Cypher CONTAINS cannot express
   # case-insensitive matching).
@@ -234,11 +225,6 @@ defmodule AshAge.DataLayer do
   def can?(_, {:filter_expr, %Ash.Query.Function.StringStartsWith{}}), do: true
   def can?(_, {:filter_expr, %Ash.Query.Function.StringEndsWith{}}), do: true
   def can?(_, {:filter_expr, _}), do: false
-  # Pure capability flag (no callback) gating the atomic-batches destroy path's
-  # field-select branch (destroy/bulk.ex:657). Declaring true lets Ash compute a
-  # tight select list; false falls back to all attrs. Either works; true matches
-  # the path Ash now takes since :update_query+:expr_error reroute bulk_destroy
-  # to do_atomic_destroy.
   def can?(_, :action_select), do: true
   def can?(_, :upsert), do: true
   def can?(_, :bulk_create), do: true
@@ -264,16 +250,8 @@ defmodule AshAge.DataLayer do
   def can?(_, :multitenancy), do: true
   def can?(_, :composite_primary_key), do: true
   def can?(_, :changeset_filter), do: true
-  # Required for Ash to dispatch the atomic path under `authorize?: true` —
-  # update.ex:71 gates `:update_query` behind this. Pure capability flag (no
-  # callback — errors attach at the Ash.Changeset level, like ETS/Mnesia). Added
-  # in the expr-cypher-translator arc (2.0.0).
-  def can?(_, :expr_error), do: true
-  # Bulk atomic update — one MATCH/WHERE/SET over the query-matched set. Ash
-  # dispatches here for atomic updates when can?(:update_query) && can?(:expr_error)
-  # (both required — update.ex:71/:235). Combined with :expr_error (above), this
-  # is what makes `Ash.update(rec, atomics: [...])` and `Ash.bulk_update` reach
-  # the translator instead of erroring/falling back. Added in 2.0.0.
+  # AGE Cypher cannot raise a structured Ash error from a query expression.
+  def can?(_, :expr_error), do: false
   def can?(_, :update_query), do: true
   # update_many/3: distinct changes per record in one bulk call. Ash pre-groups
   # the batch by `{changeset.atomics, changeset.filter}` and dispatches each
@@ -281,9 +259,6 @@ defmodule AshAge.DataLayer do
   # a per-group query carrying the group's filter + tenant discriminator + PK
   # scope, then delegate to the update_query machinery. Added in 2.0.0.
   def can?(_, :update_many), do: true
-  # Atomic-update support gate (changeset.ex:5122 checks this BEFORE dispatch;
-  # Ash.Error.Invalid.AtomicsNotSupported fires when false). The third capability
-  # Ash requires for `Ash.update(rec, atomics: ...)` to reach update_query/4.
   def can?(_, {:atomic, :update}), do: true
   # {:atomic, :upsert} stays false: the two-statement existence-MATCH-then-SET
   # upsert path is non-atomic, so an `expr(count+1)` there would race. Ash
@@ -808,9 +783,8 @@ defmodule AshAge.DataLayer do
     result =
       Enum.reduce_while(changeset.atomics, {:ok, [], initial}, fn {attr, value},
                                                                   {:ok, clauses, acc} ->
-        with {:ok, expr} <- atomic_expr(value),
-             {:ok, frag, expr_params} <-
-               Expr.translate(expr, %{taken: acc.taken, count: acc.count}) do
+        with {:ok, frag, expr_params} <-
+               Expr.translate(value, %{taken: acc.taken, count: acc.count}) do
           attr_str = attr |> to_string() |> tap(&AshAge.Migration.validate_identifier!/1)
           clause = "n.`#{attr_str}` = #{frag}"
           new_taken = Enum.reduce(Map.keys(expr_params), acc.taken, &MapSet.put(&2, &1))
@@ -833,13 +807,6 @@ defmodule AshAge.DataLayer do
       err -> err
     end
   end
-
-  # The atomic value is normally the expr AST directly (`atomic_update(:x, expr(...))`
-  # stores the expr in the keyword list). The processed `{:atomic, _, _, expr}`
-  # tuple form appears only on the fully-atomic bulk path (Task 4); extract its
-  # expr. Anything else is rejected fail-closed by the translator's catch-all.
-  defp atomic_expr({:atomic, _fields, _condition, expr}), do: {:ok, expr}
-  defp atomic_expr(expr), do: {:ok, expr}
 
   # Combine plain-attr SET clauses with atomic SET clauses. Plain may be empty
   # (atomic-only update); atomics list is non-empty at the call site.
@@ -1158,8 +1125,7 @@ defmodule AshAge.DataLayer do
   # === update_query/4 (bulk atomic update — expr-cypher-translator arc, 2.0.0) ===
   #
   # Applies ONE changeset (plain attributes + translated atomics) to every record
-  # the query matches, in a single MATCH/WHERE/SET/RETURN. Ash dispatches here for
-  # atomic updates when can?(:update_query) && can?(:expr_error). Scoping source is
+  # the query matches, in a single MATCH/WHERE/SET/RETURN. Scoping source is
   # `build_where(query)` (query.expression) — the :attribute tenant predicate arrives
   # there via Ash's handle_attribute_multitenancy, NOT changeset.filter (which Ash
   # nils before the DL runs — adversarial Challenge 1). On a 0-row match returns
@@ -1552,8 +1518,7 @@ defmodule AshAge.DataLayer do
   defp update_query_body(query, changeset, resource, opts) do
     label = validated_label(resource)
     return_records? = Map.get(opts, :return_records?, false)
-    # Ash reroutes a single-record `Ash.update/2` through update_query when
-    # :update_query+:expr_error are advertised (update.ex:190-231). That reroute
+    # Ash can reroute a single-record `Ash.update/2` through update_query. That path
     # sets `context[:data_layer][:use_atomic_update_data?]` and keeps the real
     # record in `changeset.data` (the true bulk path sends OriginalDataNotAvailable
     # + no such flag). The single-record contract (update.ex:210) pattern-matches

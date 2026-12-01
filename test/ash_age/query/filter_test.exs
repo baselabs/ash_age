@@ -7,7 +7,7 @@ defmodule AshAge.Query.FilterTest do
   alias AshAge.Type.Cast
 
   alias Ash.Query.BooleanExpression
-  alias Ash.Query.Function.{Error, If}
+  alias Ash.Query.Function.{Error, If, Type}
   alias Ash.Query.Not
 
   alias Ash.Query.Operator.{
@@ -119,20 +119,25 @@ defmodule AshAge.Query.FilterTest do
       assert clause == "NOT (n.`a` = $param1)"
     end
 
-    test "the policy wrapper if(filter, true, error) strips to the filter" do
-      # Ash attaches `if policy_filter do true else error(...) end` to an atomic
-      # update's query under a filter-producing policy (can.ex). In a WHERE that
-      # IS the policy_filter (excluded rows are denied). Strip the wrapper.
-      wrapper = %If{
-        arguments: [
-          %Eq{left: ref(:org_id), right: "org-a"},
-          true,
-          %Error{arguments: [:forbidden]}
-        ]
-      }
+    test "rejects conditional failure expressions without discarding either branch" do
+      condition = %Eq{left: ref(:org_id), right: "org-a"}
+      error = %Error{arguments: [:forbidden]}
 
-      {:ok, _, clause} = Filter.translate(wrapper, q())
-      assert clause == "n.`org_id` = $param1"
+      for then_value <- [true, false] do
+        assert {:error, %UnsupportedFilter{}} =
+                 Filter.translate(%If{arguments: [condition, then_value, error]}, q())
+      end
+    end
+
+    test "rejects expressions in comparison and membership values" do
+      type = %Type{arguments: [ref(:other), Ash.Type.Integer, []]}
+      error = %Error{arguments: [:invalid]}
+
+      assert {:error, %UnsupportedFilter{}} =
+               Filter.translate(%Eq{left: ref(:count), right: type}, q())
+
+      assert {:error, %UnsupportedFilter{}} =
+               Filter.translate(%In{left: ref(:count), right: [1, error]}, q())
     end
 
     test "a bare Error node in a filter is rejected (unsupported)" do

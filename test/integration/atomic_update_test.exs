@@ -7,11 +7,6 @@ defmodule AshAge.Integration.AtomicUpdateTest do
   alias Ash.Query.Operator.Basic.{Minus, Plus, Times}
   alias Ash.Query.Ref
 
-  defp ref(name), do: %Ref{attribute: %{name: name}, relationship_path: []}
-  defp plus(n), do: %Plus{left: ref(:count), right: n}
-  defp minus(n), do: %Minus{left: ref(:count), right: n}
-  defp times(n), do: %Times{left: ref(:count), right: n}
-
   defmodule Counter do
     use Ash.Resource,
       domain: AshAge.TestDomain,
@@ -62,6 +57,11 @@ defmodule AshAge.Integration.AtomicUpdateTest do
       defaults [:read, update: :*, create: :*]
     end
   end
+
+  defp ref(resource), do: %Ref{attribute: Ash.Resource.Info.attribute(resource, :count)}
+  defp plus(n, resource \\ Counter), do: %Plus{left: ref(resource), right: n}
+  defp minus(n), do: %Minus{left: ref(Counter), right: n}
+  defp times(n), do: %Times{left: ref(Counter), right: n}
 
   describe "atomic updates (per-record update/2 path)" do
     test "atomic increment applies (Tripwire #5 — not silently dropped)" do
@@ -138,7 +138,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
 
         updated =
           Ash.Changeset.for_update(k, :update)
-          |> Ash.Changeset.atomic_update(:count, plus(1))
+          |> Ash.Changeset.atomic_update(:count, plus(1, KeywordAttr))
           |> Ash.update!()
 
         assert updated.count == 8
@@ -236,7 +236,10 @@ defmodule AshAge.Integration.AtomicUpdateTest do
         query = Counter |> Ash.Query.for_read(:read) |> Ash.Query.filter(name == "go")
 
         assert %Ash.BulkResult{status: :success, error_count: 0} =
-                 Ash.bulk_update(query, :update, %{}, atomic_update: %{count: plus(1)})
+                 Ash.bulk_update(query, :update, %{},
+                   strategy: [:atomic],
+                   atomic_update: %{count: plus(1)}
+                 )
 
         go = Counter |> Ash.Query.for_read(:read) |> Ash.Query.filter(name == "go") |> Ash.read!()
 
@@ -261,7 +264,10 @@ defmodule AshAge.Integration.AtomicUpdateTest do
         query = KeywordAttr |> Ash.Query.for_read(:read) |> Ash.Query.filter(count == 1)
 
         assert %Ash.BulkResult{status: :success, error_count: 0} =
-                 Ash.bulk_update(query, :update, %{}, atomic_update: %{count: plus(1)})
+                 Ash.bulk_update(query, :update, %{},
+                   strategy: [:atomic],
+                   atomic_update: %{count: plus(1, KeywordAttr)}
+                 )
 
         ones =
           KeywordAttr |> Ash.Query.for_read(:read) |> Ash.Query.filter(count == 2) |> Ash.read!()
@@ -288,8 +294,9 @@ defmodule AshAge.Integration.AtomicUpdateTest do
 
         assert %Ash.BulkResult{status: :success, error_count: 0} =
                  Ash.bulk_update(query, :update, %{},
+                   strategy: [:atomic],
                    tenant: "org-a",
-                   atomic_update: %{count: plus(1)}
+                   atomic_update: %{count: plus(1, TenantCounter)}
                  )
 
         a_rows = Ash.read!(TenantCounter, tenant: "org-a")
@@ -311,7 +318,10 @@ defmodule AshAge.Integration.AtomicUpdateTest do
         query = Counter |> Ash.Query.for_read(:read) |> Ash.Query.filter(name == "missing")
 
         assert %Ash.BulkResult{status: :success, error_count: 0} =
-                 Ash.bulk_update(query, :update, %{}, atomic_update: %{count: plus(1)})
+                 Ash.bulk_update(query, :update, %{},
+                   strategy: [:atomic],
+                   atomic_update: %{count: plus(1)}
+                 )
 
         # Unchanged.
         assert hd(Ash.read!(Counter)).count == 5
@@ -338,6 +348,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
         # Default bulk_update (return_records?: false) — the guard must still fire.
         result =
           Ash.bulk_update(query, :update, %{},
+            strategy: [:atomic],
             atomic_update: %{count: plus(1)},
             return_errors?: true
           )
@@ -356,6 +367,7 @@ defmodule AshAge.Integration.AtomicUpdateTest do
 
         assert %Ash.BulkResult{status: :success, records: records} =
                  Ash.bulk_update(query, :update, %{},
+                   strategy: [:atomic],
                    atomic_update: %{count: plus(1)},
                    return_records?: true
                  )

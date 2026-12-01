@@ -268,16 +268,14 @@ defmodule AshAge.Cypher.ExprTest do
                Expr.translate(%If{arguments: [cond, error_node, ref(:count)]}, acc())
     end
 
-    test "the allow_nil? wrapper (is_nil(type(expr)) cond) still strips to the else branch" do
-      # `if is_nil(type(expr, Type, [])) do error else expr end` — the wrapper Ash
-      # puts on every atomic update of an allow_nil?: false attr. The error branch
-      # here is structural (never reached for a non-nil result), so it is stripped
-      # and the expr translates normally. This is DISTINCT from a validation If
-      # (whose cond is a compare) — the wrapper clause must precede the general If.
+    test "rejects checked casts and required-field checks in atomic expressions" do
       inner = ref(:count)
-      cond = %IsNil{left: %Type{arguments: [inner, Ash.Type.Integer, []]}, right: true}
+      cast = %Type{arguments: [inner, Ash.Type.Integer, []]}
+      cond = %IsNil{left: cast, right: true}
 
-      assert {:ok, "n.`count`", %{}} =
+      assert {:error, %UnsupportedExpression{}} = Expr.translate(cast, acc())
+
+      assert {:error, %UnsupportedExpression{}} =
                Expr.translate(
                  %If{arguments: [cond, %Error{arguments: [:required]}, inner]},
                  acc()

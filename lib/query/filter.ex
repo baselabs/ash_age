@@ -60,102 +60,21 @@ defmodule AshAge.Query.Filter do
     end
   end
 
-  # Ash wraps a filter policy on an atomic update as `if policy_filter do true
-  # else error(...) end`. In a WHERE clause that is just `policy_filter`: a row
-  # the filter excludes is not matched, which denies it as the error branch
-  # would. Translate the condition. A bare `%Error{}` still falls through to the
-  # catch-all reject.
-  defp do_translate(
-         %Ash.Query.Function.If{arguments: [cond, _then, %Ash.Query.Function.Error{}]},
-         query
-       ) do
-    do_translate(cond, query)
-  end
+  @comparisons %{
+    Ash.Query.Operator.Eq => "=",
+    Ash.Query.Operator.NotEq => "<>",
+    Ash.Query.Operator.GreaterThan => ">",
+    Ash.Query.Operator.LessThan => "<",
+    Ash.Query.Operator.GreaterThanOrEqual => ">=",
+    Ash.Query.Operator.LessThanOrEqual => "<="
+  }
 
-  # Attribute-to-attribute comparisons (`attr1 == attr2`) carry a Ref on the
-  # RIGHT side — there is no bindable value. Without this clause the Ref struct
-  # itself would be bound as a param and fail downstream as "params not
-  # JSON-encodable" (fail-closed, but a misleading error class). Reject it
-  # structurally as unsupported instead. Must precede every operator clause.
-  defp do_translate(%mod{left: %Ash.Query.Ref{}, right: %Ash.Query.Ref{}} = expr, _query)
-       when mod in [
-              Ash.Query.Operator.Eq,
-              Ash.Query.Operator.NotEq,
-              Ash.Query.Operator.In,
-              Ash.Query.Operator.GreaterThan,
-              Ash.Query.Operator.LessThan,
-              Ash.Query.Operator.GreaterThanOrEqual,
-              Ash.Query.Operator.LessThanOrEqual
-            ] do
-    {operator, field} = unsupported_shape(expr)
-    {:error, UnsupportedFilter.exception(operator: operator, field: field)}
-  end
-
-  # Equality
-  defp do_translate(
-         %Ash.Query.Operator.Eq{left: %Ash.Query.Ref{attribute: attr}, right: value},
-         query
-       ) do
-    {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-    {:ok, query, "#{prop_ref(attr)} = #{param_ref}"}
-  end
-
-  # Not equal
-  defp do_translate(
-         %Ash.Query.Operator.NotEq{left: %Ash.Query.Ref{attribute: attr}, right: value},
-         query
-       ) do
-    {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-    {:ok, query, "#{prop_ref(attr)} <> #{param_ref}"}
-  end
-
-  # Greater than
-  defp do_translate(
-         %Ash.Query.Operator.GreaterThan{left: %Ash.Query.Ref{attribute: attr}, right: value},
-         query
-       ) do
-    with :ok <- rangeable(attr, Ash.Query.Operator.GreaterThan) do
+  defp do_translate(%mod{left: %Ash.Query.Ref{attribute: attr}, right: value}, query)
+       when is_map_key(@comparisons, mod) do
+    with :ok <- rangeable(attr, mod),
+         :ok <- require_literal(value, mod, attr) do
       {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} > #{param_ref}"}
-    end
-  end
-
-  # Less than
-  defp do_translate(
-         %Ash.Query.Operator.LessThan{left: %Ash.Query.Ref{attribute: attr}, right: value},
-         query
-       ) do
-    with :ok <- rangeable(attr, Ash.Query.Operator.LessThan) do
-      {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} < #{param_ref}"}
-    end
-  end
-
-  # Greater than or equal
-  defp do_translate(
-         %Ash.Query.Operator.GreaterThanOrEqual{
-           left: %Ash.Query.Ref{attribute: attr},
-           right: value
-         },
-         query
-       ) do
-    with :ok <- rangeable(attr, Ash.Query.Operator.GreaterThanOrEqual) do
-      {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} >= #{param_ref}"}
-    end
-  end
-
-  # Less than or equal
-  defp do_translate(
-         %Ash.Query.Operator.LessThanOrEqual{
-           left: %Ash.Query.Ref{attribute: attr},
-           right: value
-         },
-         query
-       ) do
-    with :ok <- rangeable(attr, Ash.Query.Operator.LessThanOrEqual) do
-      {query, param_ref} = Query.add_param(query, cast_value(value, attr))
-      {:ok, query, "#{prop_ref(attr)} <= #{param_ref}"}
+      {:ok, query, "#{prop_ref(attr)} #{@comparisons[mod]} #{param_ref}"}
     end
   end
 
@@ -177,11 +96,7 @@ defmodule AshAge.Query.Filter do
          query
        )
        when is_list(values) do
-    # A Ref nested in the list is the in-list form of the attr-to-attr case the
-    # guard clause above rejects for direct operands — same structural rejection.
-    if Enum.any?(values, &match?(%Ash.Query.Ref{}, &1)) do
-      {:error, UnsupportedFilter.exception(operator: Ash.Query.Operator.In, field: attr.name)}
-    else
+    with :ok <- require_literal(values, Ash.Query.Operator.In, attr) do
       {query, param_ref} = Query.add_param(query, Enum.map(values, &cast_value(&1, attr)))
       {:ok, query, "#{prop_ref(attr)} IN #{param_ref}"}
     end
@@ -213,23 +128,6 @@ defmodule AshAge.Query.Filter do
   }
 
   defp do_translate(
-         %mod{arguments: [%Ash.Query.Ref{attribute: attr}, %Ash.Query.Ref{} = rhs]},
-         _query
-       )
-       when mod in [
-              Ash.Query.Function.Contains,
-              Ash.Query.Function.StringStartsWith,
-              Ash.Query.Function.StringEndsWith
-            ] do
-    # Column-to-column string predicates are unsupported (the filter path binds
-    # the RHS as a param) — reject cleanly instead of failing later at JSON
-    # encode with a misleading "not encodable" error. Mirrors the operator
-    # path's ref-on-ref guard.
-    _ = rhs
-    {:error, UnsupportedFilter.exception(operator: @string_predicates[mod], field: attr.name)}
-  end
-
-  defp do_translate(
          %mod{arguments: [%Ash.Query.Ref{attribute: attr}, value]},
          query
        )
@@ -238,7 +136,8 @@ defmodule AshAge.Query.Filter do
               Ash.Query.Function.StringStartsWith,
               Ash.Query.Function.StringEndsWith
             ] do
-    with :ok <- string_predicate_case_sensitive(mod, attr, value) do
+    with :ok <- require_literal(value, @string_predicates[mod], attr),
+         :ok <- string_predicate_case_sensitive(mod, attr, value) do
       {query, param_ref} = Query.add_param(query, cast_value(value, attr))
       {:ok, query, "#{prop_ref(attr)} #{@string_predicates[mod]} #{param_ref}"}
     end
@@ -250,6 +149,14 @@ defmodule AshAge.Query.Filter do
   defp do_translate(expr, _query) do
     {operator, field} = unsupported_shape(expr)
     {:error, UnsupportedFilter.exception(operator: operator, field: field)}
+  end
+
+  defp require_literal(value, operator, attr) do
+    if Ash.Expr.expr?(value) do
+      {:error, UnsupportedFilter.exception(operator: operator, field: attr.name)}
+    else
+      :ok
+    end
   end
 
   defp string_predicate_case_sensitive(mod, attr, value) do
@@ -293,6 +200,9 @@ defmodule AshAge.Query.Filter do
   # The stored form of a binary-storage value is `$age64$` + base64, and base64
   # is NOT byte-order-preserving — a range comparison on the stored form returns
   # silently wrong results. Reject it as unsupported (structural error, no value).
+  defp rangeable(_attr, operator) when operator in [Ash.Query.Operator.Eq, Ash.Query.Operator.NotEq],
+    do: :ok
+
   defp rangeable(attr, operator) do
     if Cast.binary_storage?(attr_type(attr), attr_constraints(attr)) do
       {:error, UnsupportedFilter.exception(operator: operator, field: attr.name)}

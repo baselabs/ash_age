@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Keep AGE query parameters and results out of Ecto SQL logs and query telemetry.
 - Enforce each edge endpoint's tenant scope on create and delete, and reject cross-graph edges.
 - Apply the destination read action, filters, authorization, and sort when loading traversals.
+- Reject atomic expressions and filters that require checked casts or structured errors.
 
 ### Security
 

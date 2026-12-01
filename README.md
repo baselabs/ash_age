@@ -174,6 +174,10 @@ end
 statements — no read-modify-write. Arithmetic (`+ - * /`), comparisons, boolean
 logic, `if/expr`, and string functions (`to_lower`, `trim`, `starts_with`,
 `ends_with`, `contains`, `<>` concat) are supported; anything else fails closed.
+AGE cannot raise structured Ash errors from inside a Cypher expression. Checked
+casts and potentially nil expressions on required fields are rejected. Actions
+that need record-level validation can declare `require_atomic? false` and use
+Ash changes and validations on the record update path.
 
 ```elixir
 # Single record: increment a counter atomically.

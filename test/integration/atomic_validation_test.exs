@@ -1,12 +1,4 @@
 defmodule AshAge.Integration.AtomicValidationTest do
-  @moduledoc """
-  Tripwire for the B1 closeout finding: an atomic validation that would VIOLATE
-  must NOT write null + succeed (the silent-bypass class). Ash expands an atomic
-  validation (`validate compare(...)`) to `if violation, do: error(...), else:
-  ref(attr)`; the translator rejects `Error` fail-closed, so a violating update
-  errors and the stored value is unchanged. A non-violating update still succeeds
-  (the rejection doesn't over-reject).
-  """
   use AshAge.DataCase, async: false
   @moduletag :integration
 
@@ -25,6 +17,7 @@ defmodule AshAge.Integration.AtomicValidationTest do
     attributes do
       uuid_primary_key :id
       attribute :count, :integer, allow_nil?: false, public?: true
+      attribute :optional_count, :integer, public?: true
     end
 
     actions do
@@ -32,37 +25,50 @@ defmodule AshAge.Integration.AtomicValidationTest do
       defaults [:read, :create]
 
       update :update do
+        require_atomic? false
         accept [:count]
-        # An atomic-compatible validation → Ash expands to
-        # `if count < 0, do: error(...), else: count` in the atomics.
         validate compare(:count, greater_than_or_equal_to: 0)
+      end
+
+      update :copy_count do
+        require_atomic? false
+        accept []
       end
     end
   end
 
-  test "a violating atomic validation does NOT write null (B1 fixed)" do
+  test "an invalid value is rejected and the stored value is unchanged" do
     with_graph(:itest_closeout_b1_e2e, fn ->
       {:ok, c} = Ash.create(ValidatedCounter, %{count: 5})
 
-      # Violating update: count must stay >= 0; -1 violates.
       result = c |> Ash.Changeset.for_update(:update, %{count: -1}) |> Ash.update()
 
-      # CORRECT (B1 fixed): {:error, _} — the validation is honored (no null write).
-      # B1 BYPASS (the bug): {:ok, _} with count persisted as null.
-      assert {:error, _} = result,
-             "B1 regression: a violating atomic validation wrote instead of erroring"
-
-      # The stored value is unchanged (5), NOT null.
+      assert {:error, %Ash.Error.Invalid{}} = result
       assert Ash.get!(ValidatedCounter, c.id).count == 5
     end)
   end
 
-  test "a non-violating atomic validation still succeeds (B1 fix doesn't over-reject)" do
+  test "a valid value passes validation and is written" do
     with_graph(:itest_closeout_b1_e2e, fn ->
       {:ok, c} = Ash.create(ValidatedCounter, %{count: 5})
 
       assert {:ok, updated} = c |> Ash.Changeset.for_update(:update, %{count: 7}) |> Ash.update()
       assert updated.count == 7
+    end)
+  end
+
+  test "a potentially nil expression cannot overwrite a required property" do
+    with_graph(:itest_closeout_b1_e2e, fn ->
+      counter = Ash.create!(ValidatedCounter, %{count: 5})
+      optional_count = Ash.Resource.Info.attribute(ValidatedCounter, :optional_count)
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               counter
+               |> Ash.Changeset.for_update(:copy_count)
+               |> Ash.Changeset.atomic_update(:count, %Ash.Query.Ref{attribute: optional_count})
+               |> Ash.update()
+
+      assert Ash.get!(ValidatedCounter, counter.id).count == 5
     end)
   end
 end
