@@ -2,33 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 defmodule AshAge.Integration.BulkCreateTest do
-  @moduledoc """
-  Live blast-radius proof of T9's `bulk_create/3` (commit 9b526c1) — the commit
-  that flipped `can?(:bulk_create)` to true for EVERY resource and routes
-  `Ash.bulk_create` through a single `UNWIND $rows AS row CREATE ...` per key-set
-  group. Each scenario exercises a distinct T9 claim against the running AGE DB:
-
-    1. Cross-GROUP reassembly — 20 inputs INTERLEAVED across two key-set groups
-       (an optional `note` present on even idx, absent on odd), so each group
-       holds a non-contiguous out-of-order subset of 1..20. With `sorted?: true`
-       the records come back in full input order ONLY IF the `bulk_create_index`
-       stamping (`decode_bulk_records/3` + `BulkHelpers.put_metadata/2`) maps
-       each returned vertex to its originating changeset. A single-key-set batch
-       would be vacuous (Ash pre-sorts one group regardless of the stamp).
-    2. Binary round-trip — a `:binary` attribute survives the `UNWIND $rows`
-       param nesting with its `$age64$` tag intact (byte-equality on read-back).
-    3. Sparse keys — rows that omit an optional attribute store NO property for
-       it (not an explicit `null`), proving key-set grouping avoids null-fill.
-    4. `:context` tenancy — a provisioned-tenant bulk lands in that tenant's
-       graph; a nil-`:context`-tenant bulk FAILS CLOSED (error + zero rows
-       anywhere), mirroring single-create's `write_graph/2` fail-closed path.
-    5. Backward-compat — a plain (no-edge, non-multitenant) resource still
-       bulk-creates and returns records, proving the `can?` flip didn't break
-       the vanilla path.
-
-  A genuine failure here (out-of-order records, binary corruption, null-fill,
-  tenancy leak) is a REAL T9 defect — the assertions are NOT to be weakened.
-  """
   use AshAge.DataCase, async: false
   @moduletag :integration
 
@@ -56,10 +29,11 @@ defmodule AshAge.Integration.BulkCreateTest do
       uuid_primary_key(:id)
       attribute(:idx, :integer, public?: true)
       attribute(:note, :string, public?: true)
+      attribute(:meta, :map, public?: true)
     end
 
     actions do
-      default_accept([:idx, :note])
+      default_accept([:idx, :note, :meta])
       defaults([:read, :create])
     end
   end
@@ -142,6 +116,24 @@ defmodule AshAge.Integration.BulkCreateTest do
   end
 
   @tenant_a "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+
+  test "an invalid parameter in any property group prevents every write" do
+    with_graph(:itest_bulk_item, fn ->
+      entries =
+        Enum.map(
+          [%{idx: 1}, %{idx: 2, meta: %{"blob" => <<255>>}}],
+          &Ash.Changeset.for_create(Item, :create, &1)
+        )
+
+      statements =
+        capture_sql(fn ->
+          assert {:error, %Ash.Error.Changes.InvalidAttribute{field: :meta, value: nil}} =
+                   AshAge.DataLayer.bulk_create(Item, entries, %{})
+        end)
+
+      assert statements == []
+    end)
+  end
 
   # ------------------------------------------------------------------
   # :context tenant-graph teardown. Registered at `setup_all` scope (NOT the

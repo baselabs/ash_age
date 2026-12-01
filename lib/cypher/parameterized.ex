@@ -29,14 +29,17 @@ defmodule AshAge.Cypher.Parameterized do
   """
   @spec build(atom() | String.t(), String.t(), map(), keyword()) :: {String.t(), list()}
   def build(graph, cypher, params, return_types) do
+    sql = statement(graph, cypher, return_types)
+    {sql, [Jason.encode!(params)]}
+  end
+
+  @doc false
+  def statement(graph, cypher, return_types) do
     graph_name = validate_and_stringify_graph!(graph)
     cypher = validate_cypher_body!(cypher)
     columns = format_return_columns(return_types)
-    json_params = Jason.encode!(params)
 
-    sql = "SELECT * FROM ag_catalog.cypher('#{graph_name}', $$ #{cypher} $$, $1) AS (#{columns})"
-
-    {sql, [json_params]}
+    "SELECT * FROM ag_catalog.cypher('#{graph_name}', $$ #{cypher} $$, $1) AS (#{columns})"
   end
 
   @doc """
@@ -52,7 +55,16 @@ defmodule AshAge.Cypher.Parameterized do
   @spec safe_build(atom() | String.t(), String.t(), map(), keyword()) ::
           {:ok, {String.t(), list()}} | {:error, :params_not_json_encodable}
   def safe_build(graph, cypher, params, return_types) do
-    {:ok, build(graph, cypher, params, return_types)}
+    sql = statement(graph, cypher, return_types)
+
+    with {:ok, json} <- encode(params) do
+      {:ok, {sql, [json]}}
+    end
+  end
+
+  @doc false
+  def encode(value) do
+    {:ok, Jason.encode!(value)}
   rescue
     _e in Jason.EncodeError ->
       {:error, :params_not_json_encodable}

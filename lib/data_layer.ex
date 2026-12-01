@@ -502,7 +502,6 @@ defmodule AshAge.DataLayer do
     end)
   end
 
-  # do_create/2 is the current create/2 body, renamed verbatim (unchanged).
   defp do_create(resource, changeset) do
     case write_graph(resource, changeset) do
       {:ok, graph} ->
@@ -511,44 +510,40 @@ defmodule AshAge.DataLayer do
 
         props = changeset_to_properties(resource, changeset)
 
-        case encode_check(props) do
-          {:error, attr} ->
-            {:error, encode_error(attr)}
-
-          :ok ->
-            create_vertex(resource, repo, label, graph, props)
-        end
+        create_vertex(resource, repo, label, graph, props)
 
       {:error, :tenant_required} ->
         {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
-  # The single-create write proper (do_create's body after the graph resolution
-  # and encode pre-check both pass), extracted verbatim.
   defp create_vertex(resource, repo, label, graph, props) do
+    cypher = create_cypher(label, props)
+
+    with {:ok, {sql, bindings}} <- prepare_write(graph, cypher, props, props) do
+      execute_vertex_create(resource, repo, sql, bindings)
+    end
+  end
+
+  defp create_cypher(label, props) do
     # AGE does NOT support CREATE (n:Label $props) — properties as a parameter
     # map in CREATE is not supported. Must use CREATE + SET pattern instead.
     set_clauses = set_clauses(props)
 
-    cypher =
-      if set_clauses == "" do
-        "CREATE (n:#{label}) RETURN n"
-      else
-        "CREATE (n:#{label}) SET #{set_clauses} RETURN n"
-      end
+    if set_clauses == "" do
+      "CREATE (n:#{label}) RETURN n"
+    else
+      "CREATE (n:#{label}) SET #{set_clauses} RETURN n"
+    end
+  end
 
-    case build_and_query(repo, graph, cypher, props, :write) do
-      {:ok, %{rows: [[vertex_text]]}} ->
-        attribute_map = Info.attribute_map(resource)
-        attribute_types = Info.attribute_types(resource)
+  defp execute_vertex_create(resource, repo, sql, bindings) do
+    case execute_query(repo, sql, bindings, :write) do
+      {:ok, %{rows: [[_]] = rows}} ->
+        {:ok, hd(decode_records(resource, rows))}
 
-        attrs =
-          vertex_text
-          |> Agtype.decode()
-          |> Cast.vertex_to_resource_attrs(attribute_map, attribute_types)
-
-        {:ok, struct(resource, attrs)}
+      {:ok, _} ->
+        {:error, CreateFailed.exception(resource: resource, reason: "expected one created vertex")}
 
       {:error, _} = error ->
         error
@@ -575,17 +570,7 @@ defmodule AshAge.DataLayer do
     start = %{resource: resource, multitenancy: strategy(resource)}
 
     Telemetry.span(:bulk_create, start, fn ->
-      # Encode pre-check gates the whole batch BEFORE any DB touch (inside the
-      # span so the {result, metadata} contract is unchanged): a poisoned row
-      # would otherwise raise Jason.EncodeError with the bytes in the message.
-      result =
-        case first_encode_failure(entries) do
-          nil ->
-            run_bulk_create(resource, entries, opts)
-
-          attr ->
-            {:error, encode_error(attr)}
-        end
+      result = run_bulk_create(resource, entries, opts)
 
       {result,
        %{
@@ -685,21 +670,13 @@ defmodule AshAge.DataLayer do
 
         changed_attrs = changeset_to_properties(resource, changeset)
 
-        case encode_check(changed_attrs) do
-          {:error, attr} ->
-            {:error, encode_error(attr)}
-
-          :ok ->
-            update_vertex(resource, changeset, repo, label, graph, changed_attrs)
-        end
+        update_vertex(resource, changeset, repo, label, graph, changed_attrs)
 
       {:error, :tenant_required} ->
         {:error, TenantRequired.exception(resource: resource)}
     end
   end
 
-  # The single-update write proper (do_update's body after the graph resolution
-  # and encode pre-check both pass), extracted verbatim.
   defp update_vertex(resource, changeset, repo, label, graph, changed_attrs) do
     plain_set = set_clauses(changed_attrs)
 
@@ -718,18 +695,6 @@ defmodule AshAge.DataLayer do
         # untranslatable expr fails CLOSED as UpdateFailed — never a silent drop
         # (the S7 silent-drop class this arc closes).
         case atomic_set_clauses(resource, changeset, Map.keys(params)) do
-          {:ok, [], atomic_params} ->
-            emit_update_cypher(
-              resource,
-              repo,
-              graph,
-              label,
-              pk,
-              full_where,
-              plain_set,
-              Map.merge(params, atomic_params)
-            )
-
           {:ok, atomic_clauses, atomic_params} ->
             set_str = combine_set_clauses(plain_set, atomic_clauses)
 
@@ -741,7 +706,8 @@ defmodule AshAge.DataLayer do
               pk,
               full_where,
               set_str,
-              Map.merge(params, atomic_params)
+              Map.merge(params, atomic_params),
+              changed_attrs
             )
 
           {:error, _} ->
@@ -761,19 +727,23 @@ defmodule AshAge.DataLayer do
     end
   end
 
-  defp emit_update_cypher(resource, repo, graph, label, pk, full_where, set_str, params) do
+  defp emit_update_cypher(resource, repo, graph, label, pk, where, set, params, changed_attrs) do
+    write = if set == "", do: "", else: "SET #{set}"
+
     cypher = """
     MATCH (n:#{label})
-    WHERE #{full_where}
-    SET #{set_str}
+    WHERE #{where}
+    #{write}
     RETURN n
     """
 
-    decode_update_result(
-      resource,
-      redacted_filter(pk),
-      build_and_query(repo, graph, cypher, params, :write)
-    )
+    with {:ok, {sql, bindings}} <- prepare_write(graph, cypher, params, changed_attrs) do
+      decode_update_result(
+        resource,
+        redacted_filter(pk),
+        execute_query(repo, sql, bindings, :write)
+      )
+    end
   end
 
   # Translate `changeset.atomics` (keyword list of {attr, expr}) into SET
@@ -1968,26 +1938,17 @@ defmodule AshAge.DataLayer do
   defp repo_lookup_error?(_error), do: false
 
   @doc false
-  # Pre-checks that every serialized property is JSON-encodable, returning the
-  # OFFENDING ATTRIBUTE NAME (structural, safe to surface) — never the value.
-  # Raw bytes are only JSON-safe at binary-storage-typed attributes (tagged by
-  # serialize_value); nested inside a :map/:list value they would raise
-  # Jason.EncodeError from Parameterized.build with the bytes in the message.
-  # Public so the unit suite exercises the seam without a DB.
-  # Property keys come from declared resource attribute atoms.
-  # sobelow_skip ["DOS.StringToAtom"]
+  # Identifies the offending attribute after encoding a bind document fails.
   def encode_check(props) do
-    case Enum.find(props, fn {_key, value} -> match?({:error, _}, Jason.encode(value)) end) do
+    case Enum.find(props, fn {_key, value} -> match?({:error, _}, Parameterized.encode(value)) end) do
       nil -> :ok
-      {key, _value} -> {:error, String.to_atom(key)}
+      {key, _value} -> {:error, String.to_existing_atom(key)}
     end
   end
 
   @doc false
   # First offending attribute name across a bulk batch's `{changeset, props}`
-  # entries, or nil when every row passes encode_check/1. Public (like its
-  # encode_check/build_and_query siblings) so the unit suite can go red at the
-  # bulk gate seam without a DB.
+  # entries, or nil when every row passes encode_check/1.
   def first_encode_failure(entries) do
     Enum.find_value(entries, fn {_cs, props} ->
       case encode_check(props) do
@@ -2000,6 +1961,19 @@ defmodule AshAge.DataLayer do
   defp encode_error(attr) do
     InvalidAttribute.exception(field: attr, message: redact_db_error(:params_not_json_encodable))
   end
+
+  defp prepare_write(graph, cypher, params, props) do
+    case Parameterized.safe_build(graph, cypher, params, v: :agtype) do
+      {:ok, _} = statement ->
+        statement
+
+      {:error, reason} ->
+        {:error, write_encoding_error(reason, first_encode_failure([{nil, props}]))}
+    end
+  end
+
+  defp write_encoding_error(reason, nil), do: normalize_db_error(reason, :write)
+  defp write_encoding_error(_reason, attr), do: encode_error(attr)
 
   @doc false
   def build_and_query(repo, graph, cypher, params, kind, return_types \\ [v: :agtype]) do
@@ -2062,17 +2036,42 @@ defmodule AshAge.DataLayer do
     # Property maps are paired with their changeset so returned vertices can be
     # stamped with the changeset's bulk_create_index for Ash's record→changeset
     # mapping.
-    entries
-    |> group_bulk_entries()
-    |> Enum.reduce_while({:ok, []}, fn {keys, group_entries}, {:ok, acc} ->
-      case run_bulk_group(resource, graph, repo, label, keys, group_entries, return_records?) do
-        {:ok, records} -> {:cont, {:ok, acc ++ records}}
-        {:error, _} = err -> {:halt, err}
+    with {:ok, groups} <- prepare_bulk_groups(graph, label, group_bulk_entries(entries)) do
+      run_bulk_groups(resource, repo, groups, return_records?)
+    end
+  end
+
+  defp prepare_bulk_groups(graph, label, groups) do
+    groups
+    |> Enum.reduce_while({:ok, []}, fn {keys, entries}, {:ok, acc} ->
+      cypher = bulk_create_cypher(label, keys)
+      rows = Enum.map(entries, fn {_changeset, props} -> props end)
+
+      case Parameterized.safe_build(graph, cypher, %{"rows" => rows}, v: :agtype) do
+        {:ok, statement} ->
+          {:cont, {:ok, [{entries, statement} | acc]}}
+
+        {:error, reason} ->
+          {:halt, {:error, write_encoding_error(reason, first_encode_failure(entries))}}
+      end
+    end)
+    |> case do
+      {:ok, prepared} -> {:ok, Enum.reverse(prepared)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp run_bulk_groups(resource, repo, groups, return_records?) do
+    groups
+    |> Enum.reduce_while({:ok, []}, fn {entries, statement}, {:ok, acc} ->
+      case run_bulk_group(resource, repo, entries, statement, return_records?) do
+        {:ok, records} -> {:cont, {:ok, Enum.reverse(records, acc)}}
+        {:error, _} = error -> {:halt, error}
       end
     end)
     |> case do
       {:ok, _records} when not return_records? -> :ok
-      {:ok, records} -> {:ok, records}
+      {:ok, records} -> {:ok, Enum.reverse(records)}
       {:error, error} -> {:error, error}
     end
   end
@@ -2082,23 +2081,22 @@ defmodule AshAge.DataLayer do
   # interpolated into the SET clause. Row values are carried as a single list
   # param `$rows` (an agtype array of maps) — serialize_value has already tagged
   # binary/date values so they round-trip through Jason.encode! + AGE.
-  defp run_bulk_group(resource, graph, repo, label, keys, group_entries, return_records?) do
-    rows = Enum.map(group_entries, fn {_cs, props} -> props end)
-
+  defp bulk_create_cypher(label, keys) do
     set_clause =
       Enum.map_join(keys, ", ", fn key ->
         key = AshAge.Migration.validate_identifier!(key)
         "n.`#{key}` = row.`#{key}`"
       end)
 
-    cypher =
-      if set_clause == "" do
-        "UNWIND $rows AS row CREATE (n:#{label}) RETURN n"
-      else
-        "UNWIND $rows AS row CREATE (n:#{label}) SET #{set_clause} RETURN n"
-      end
+    if set_clause == "" do
+      "UNWIND $rows AS row CREATE (n:#{label}) RETURN n"
+    else
+      "UNWIND $rows AS row CREATE (n:#{label}) SET #{set_clause} RETURN n"
+    end
+  end
 
-    case build_and_query(repo, graph, cypher, %{"rows" => rows}, :write) do
+  defp run_bulk_group(resource, repo, group_entries, {sql, bindings}, return_records?) do
+    case execute_query(repo, sql, bindings, :write) do
       {:ok, %{rows: result_rows}} ->
         cond do
           not return_records? ->
@@ -2129,8 +2127,8 @@ defmodule AshAge.DataLayer do
   end
 
   # Decodes each returned vertex to a record and stamps it with its originating
-  # changeset's bulk metadata (`bulk_create_index` + `bulk_action_ref`). P4a
-  # proves UNWIND preserves per-group input order, so the Nth returned vertex
+  # changeset's bulk metadata (`bulk_create_index` + `bulk_action_ref`). UNWIND
+  # preserves per-group input order, so the Nth returned vertex
   # corresponds to the Nth entry in this group; Ash then reassembles cross-group
   # order via `bulk_create_index`.
   defp decode_bulk_records(resource, group_entries, result_rows) do
