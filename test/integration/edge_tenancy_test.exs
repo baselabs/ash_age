@@ -331,8 +331,8 @@ defmodule AshAge.Integration.EdgeTenancyTest do
       graph,
       fn ->
         source = Ash.create!(PlainNode, %{})
-        inside = Ash.create!(AttrNode, %{name: "inside"}, tenant: @org_a)
-        outside = Ash.create!(AttrNode, %{name: "outside"}, tenant: @org_b)
+        inside = Ash.create!(AttrNode, %{name: "inside"}, action: :create, tenant: @org_a)
+        outside = Ash.create!(AttrNode, %{name: "outside"}, action: :create, tenant: @org_b)
 
         assert {:error, %Ash.Error.Invalid{errors: errors}} =
                  Ash.update(source, %{link_id: outside.id}, action: :add_link, tenant: @org_a)
