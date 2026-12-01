@@ -32,6 +32,7 @@ defmodule AshAge.Migration do
   alias AshAge.DataLayer.Info
   alias AshAge.Identity
   alias Ecto.Adapters.SQL
+  alias Spark.Options.ValidationError
 
   defmodule ProvisionOptions do
     @moduledoc false
@@ -213,7 +214,7 @@ defmodule AshAge.Migration do
   # Raises a value-free ArgumentError (fail-closed) — the GUC feeds `set_config`/
   # policy DDL. The runtime `set_config` binds it as a parameter too (defense-in-depth).
   def validate_guc!(name) when is_binary(name) do
-    unless Regex.match?(~r/\A[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\z/, name) do
+    unless guc?(name) do
       raise ArgumentError,
             "invalid GUC name: #{inspect(name)}. Expected a namespaced custom GUC " <>
               "like \"ash_age.tenant_id\" (two identifier segments joined by a single dot)."
@@ -221,6 +222,12 @@ defmodule AshAge.Migration do
 
     name
   end
+
+  @doc false
+  def guc?(name) when is_binary(name),
+    do: Regex.match?(~r/\A[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\z/, name)
+
+  def guc?(_name), do: false
 
   @doc """
   Idempotently provisions a tenant's AGE graph and its vertex/edge labels at
@@ -294,17 +301,21 @@ defmodule AshAge.Migration do
   """
   @spec enable_tenant_rls(module(), module()) :: :ok
   def enable_tenant_rls(repo, resource) do
-    attribute = Ash.Resource.Info.multitenancy_attribute(resource)
+    guc = Info.rls_guc(resource)
 
-    guc =
-      AshAge.DataLayer.Info.rls_guc(resource) ||
-        raise ArgumentError, "#{inspect(resource)} does not declare `age do rls_guc ... end`"
+    if is_nil(guc) do
+      raise ValidationError,
+        key: :rls_guc,
+        message: "#{inspect(resource)} does not declare `age do rls_guc ... end`"
+    end
+
+    attribute = ResourceInfo.multitenancy_attribute(resource)
 
     enable_tenant_rls(
       repo,
-      to_string(AshAge.DataLayer.Info.graph(resource)),
-      to_string(AshAge.DataLayer.Info.label(resource)),
-      AshAge.DataLayer.Info.property(resource, attribute),
+      to_string(Info.graph(resource)),
+      to_string(Info.label(resource)),
+      Info.property(resource, attribute),
       guc
     )
   end

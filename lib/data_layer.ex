@@ -117,8 +117,9 @@ defmodule AshAge.DataLayer do
       rls_guc: [
         type: :string,
         doc:
-          "Opt into DB-enforced RLS: the PostgreSQL custom GUC (e.g. \"ash_age.tenant_id\") " <>
-            "ash_age sets per read/write so RLS policies scope by tenant. `:attribute` only."
+          "Opt into DB-enforced RLS with a namespaced PostgreSQL custom GUC " <>
+            "(e.g. \"ash_age.tenant_id\"). " <>
+            "AshAge sets it per read/write so RLS policies scope by tenant. `:attribute` only."
       ]
     ],
     entities: [
@@ -216,6 +217,7 @@ defmodule AshAge.DataLayer do
     verifiers: [
       AshAge.DataLayer.Verifiers.ValidateMultitenancyAttr,
       AshAge.DataLayer.Verifiers.ValidateEdge,
+      AshAge.DataLayer.Verifiers.ValidateRepo,
       AshAge.DataLayer.Verifiers.ValidateSensitive,
       AshAge.DataLayer.Verifiers.ValidateSkip,
       AshAge.DataLayer.Verifiers.ValidateTraversal

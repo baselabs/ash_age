@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Diagnose non-repo modules and malformed RLS setting names at the resource declaration.
+
 - Reject unknown or invalid traversal and tenant provisioning options, with declaration locations
   for traversal DSL errors.
 

@@ -43,6 +43,30 @@ defmodule AshAge.DataLayer.TransformersTest do
     assert ddl =~ ~s|'"node_id"'|
   end
 
+  test "reports a loaded module with no Ecto.Repo behaviour at the repo declaration" do
+    error =
+      assert_dsl_error %Spark.Error.DslError{path: [:age, :repo]} do
+        defmodule Elixir.AshAge.DataLayer.TransformersTest.InvalidRepo do
+          use Ash.Resource,
+            domain: AshAge.TestDomain,
+            validate_domain_inclusion?: false,
+            data_layer: AshAge.DataLayer
+
+          age do
+            graph(:invalid_repo)
+            repo(String)
+          end
+
+          attributes do
+            uuid_primary_key(:id)
+          end
+        end
+      end
+
+    assert error.message =~ "expected an Ecto.Repo module, got String"
+    assert :erl_anno.line(error.location) > 0
+  end
+
   describe "ValidateGraph" do
     test "a graph name that is not a valid AGE identifier fails compilation" do
       # Transformer DslErrors RAISE out of the defmodule (they are not downgraded

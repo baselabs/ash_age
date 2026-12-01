@@ -68,6 +68,37 @@ defmodule AshAge.MultitenancyTest do
                :attribute
     end
 
+    test "reports a bare RLS setting name at its declaration" do
+      error =
+        assert_dsl_error %Spark.Error.DslError{path: [:age, :rls_guc]} do
+          defmodule Elixir.AshAge.MultitenancyTest.BareRlsSetting do
+            use Ash.Resource,
+              domain: AshAge.TestDomain,
+              validate_domain_inclusion?: false,
+              data_layer: AshAge.DataLayer
+
+            age do
+              graph(:verifier_rls_bare)
+              repo(AshAge.TestRepo)
+              rls_guc("tenant")
+            end
+
+            multitenancy do
+              strategy(:attribute)
+              attribute(:org_id)
+            end
+
+            attributes do
+              uuid_primary_key(:id)
+              attribute(:org_id, :uuid)
+            end
+          end
+        end
+
+      assert error.message =~ "namespaced PostgreSQL custom GUC"
+      assert :erl_anno.line(error.location) > 0
+    end
+
     test "rls_guc on a :context resource fails compilation" do
       error =
         assert_dsl_error %Spark.Error.DslError{path: [:age, :rls_guc]} do

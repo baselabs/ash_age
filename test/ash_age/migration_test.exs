@@ -160,6 +160,31 @@ defmodule AshAge.MigrationTest do
     end
   end
 
+  defmodule UnscopedResource do
+    use Ash.Resource,
+      domain: AshAge.TestDomain,
+      validate_domain_inclusion?: false,
+      data_layer: AshAge.DataLayer
+
+    age do
+      graph(:unscoped)
+      repo(AshAge.TestRepo)
+    end
+
+    attributes do
+      uuid_primary_key(:id)
+    end
+  end
+
+  test "resource-derived RLS provisioning requires a declared setting" do
+    error =
+      assert_raise ValidationError, fn ->
+        AshAge.Migration.enable_tenant_rls(AshAge.TestRepo, UnscopedResource)
+      end
+
+    assert error.key == :rls_guc
+  end
+
   describe "validate_guc!/1" do
     test "accepts a namespaced (dotted) custom GUC name" do
       assert AshAge.Migration.validate_guc!("ash_age.tenant_id") == "ash_age.tenant_id"
