@@ -283,8 +283,8 @@ defmodule AshAge.Migration do
     p = validate_identifier!(tenant_property)
     guc = validate_guc!(guc)
 
-    extract =
-      ~s|(ag_catalog.agtype_access_operator(properties, '"#{p}"'::agtype)::text::jsonb #>> '{}')|
+    # AGE casts string scalars to their plain text, including any literal quotes.
+    extract = ~s|ag_catalog.agtype_access_operator(properties, '"#{p}"'::agtype)::text|
 
     setting = "current_setting('#{guc}', true)"
     predicate = "#{setting} <> '' AND #{extract} = #{setting}"
