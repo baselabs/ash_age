@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 defmodule Mix.Tasks.AshAge.InstallTest do
-  use ExUnit.Case, async: true
+  # Igniter evaluates the test project's config into the global application
+  # environment while it runs, so these tests must not overlap other modules.
+  use ExUnit.Case, async: false
 
   import Igniter.Test
 
@@ -56,7 +58,7 @@ defmodule Mix.Tasks.AshAge.InstallTest do
       types: Test.CustomTypes,
       pool_size: 7
 
-    config :ash, default_string_length_count: :graphemes
+    config :ash, default_string_length_count: :mixed
     """
 
     runtime = """
