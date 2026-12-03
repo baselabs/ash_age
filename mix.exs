@@ -60,7 +60,7 @@ defmodule AshAge.MixProject do
   defp deps do
     [
       # Runtime dependencies
-      {:ash, ">= 3.38.1 and < 4.0.0-0"},
+      {:ash, ">= 3.39.0 and < 4.0.0-0"},
       {:splode, "~> 0.3"},
       {:spark, ">= 2.3.3 and < 3.0.0-0"},
       {:jason, "~> 1.2"},

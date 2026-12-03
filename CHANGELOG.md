@@ -142,8 +142,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Requires Ash 3.38.1 or later** (EEF-CVE-2026-120299, GHSA-rwmx-99mc-qr2x; Ash 3.24.0 up to
-  3.38.0 are affected) and **DBConnection 2.10.3 or later** (EEF-CVE-2026-133555,
+- **Requires Ash 3.39.0 or later** (EEF-CVE-2026-120299, GHSA-rwmx-99mc-qr2x; Ash 3.24.0 up to
+  3.38.0 are affected. EEF-CVE-2026-126333, GHSA-82c8-2w33-xggc, and EEF-CVE-2026-135701,
+  GHSA-85xv-49qm-66hh; Ash 3.4.44 up to 3.38.1 are affected) and **DBConnection 2.10.3 or later** (EEF-CVE-2026-133555,
   GHSA-gmmq-fw75-wq46; 1.1.0 up to 2.10.2 are affected). AshAge calls DBConnection directly, so it
   now declares it; a consumer can no longer resolve either vulnerable range through AshAge.
 - **Requires Ecto 3.14.3 and Postgrex 0.22.4 or later**, and constrains Decimal to 3.1.2 or later
