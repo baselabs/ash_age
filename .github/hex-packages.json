@@ -60,7 +60,7 @@
       "ash": {
         "app": "ash",
         "optional": false,
-        "requirement": ">= 3.38.1 and < 4.0.0-0",
+        "requirement": ">= 3.39.0 and < 4.0.0-0",
         "repository": "hexpm"
       },
       "db_connection": {
