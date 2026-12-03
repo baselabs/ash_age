@@ -1,0 +1,128 @@
+{
+  "ash_age": {
+    "directory": ".",
+    "app": "ash_age",
+    "files": [
+      ".formatter.exs",
+      "CHANGELOG.md",
+      "LICENSE",
+      "LICENSES/MIT.txt",
+      "README.md",
+      "lib/ash_age.ex",
+      "lib/ash_age/install_instructions.ex",
+      "lib/changes/create_edge.ex",
+      "lib/changes/destroy_edge.ex",
+      "lib/changes/edge_cypher.ex",
+      "lib/cypher/expr.ex",
+      "lib/cypher/parameterized.ex",
+      "lib/data_layer.ex",
+      "lib/data_layer/info.ex",
+      "lib/data_layer/transformers/ensure_labelled.ex",
+      "lib/data_layer/transformers/persist_attributes.ex",
+      "lib/data_layer/transformers/validate_graph.ex",
+      "lib/data_layer/transformers/validate_label_format.ex",
+      "lib/data_layer/verifiers/validate_edge.ex",
+      "lib/data_layer/verifiers/validate_multitenancy_attr.ex",
+      "lib/data_layer/verifiers/validate_repo.ex",
+      "lib/data_layer/verifiers/validate_sensitive.ex",
+      "lib/data_layer/verifiers/validate_skip.ex",
+      "lib/data_layer/verifiers/validate_traversal.ex",
+      "lib/edge.ex",
+      "lib/errors/create_failed.ex",
+      "lib/errors/query_failed.ex",
+      "lib/errors/redaction.ex",
+      "lib/errors/unsupported_expression.ex",
+      "lib/errors/unsupported_filter.ex",
+      "lib/errors/update_failed.ex",
+      "lib/graph.ex",
+      "lib/identity.ex",
+      "lib/manual_relationships/traverse.ex",
+      "lib/migration.ex",
+      "lib/mix/tasks/ash_age.gen.migration.ex",
+      "lib/mix/tasks/ash_age.install.ex",
+      "lib/mix/tasks/ash_age.verify.ex",
+      "lib/multitenancy.ex",
+      "lib/postgrex/agtype_extension.ex",
+      "lib/query.ex",
+      "lib/query/aggregate.ex",
+      "lib/query/filter.ex",
+      "lib/session.ex",
+      "lib/telemetry.ex",
+      "lib/type/agtype.ex",
+      "lib/type/cast.ex",
+      "lib/type/edge.ex",
+      "lib/type/path.ex",
+      "lib/type/vertex.ex",
+      "mix.exs",
+      "usage-rules.md"
+    ],
+    "requirements": {
+      "ash": {
+        "app": "ash",
+        "optional": false,
+        "requirement": ">= 3.38.1 and < 4.0.0-0",
+        "repository": "hexpm"
+      },
+      "db_connection": {
+        "app": "db_connection",
+        "optional": false,
+        "requirement": ">= 2.10.3 and < 3.0.0-0",
+        "repository": "hexpm"
+      },
+      "decimal": {
+        "app": "decimal",
+        "optional": false,
+        "requirement": ">= 3.1.2 and < 4.0.0-0",
+        "repository": "hexpm"
+      },
+      "ecto": {
+        "app": "ecto",
+        "optional": false,
+        "requirement": ">= 3.14.3 and < 4.0.0-0",
+        "repository": "hexpm"
+      },
+      "ecto_sql": {
+        "app": "ecto_sql",
+        "optional": false,
+        "requirement": "~> 3.10",
+        "repository": "hexpm"
+      },
+      "jason": {
+        "app": "jason",
+        "optional": false,
+        "requirement": "~> 1.2",
+        "repository": "hexpm"
+      },
+      "postgrex": {
+        "app": "postgrex",
+        "optional": false,
+        "requirement": ">= 0.22.4 and < 2.0.0-0",
+        "repository": "hexpm"
+      },
+      "spark": {
+        "app": "spark",
+        "optional": false,
+        "requirement": ">= 2.3.3 and < 3.0.0-0",
+        "repository": "hexpm"
+      },
+      "splode": {
+        "app": "splode",
+        "optional": false,
+        "requirement": "~> 0.3",
+        "repository": "hexpm"
+      },
+      "telemetry": {
+        "app": "telemetry",
+        "optional": false,
+        "requirement": "~> 1.0",
+        "repository": "hexpm"
+      },
+      "ymlr": {
+        "app": "ymlr",
+        "optional": true,
+        "requirement": ">= 5.1.6 and < 6.0.0-0",
+        "repository": "hexpm"
+      }
+    }
+  }
+}

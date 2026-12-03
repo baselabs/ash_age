@@ -67,7 +67,7 @@ jobs:
       - run: mix check --except ex_doc --except ex_unit --except dialyzer
 
   compile:
-    name: Compile and docs
+    name: Compile
     needs: toolchain
     runs-on: ubuntu-24.04
     timeout-minutes: 7 # run 44201139874
@@ -83,7 +83,42 @@ jobs:
 
       - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
-      - run: MIX_ENV=dev mix docs --warnings-as-errors
+
+  package:
+    name: Qualify Hex package and docs
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90 # no green run yet
+    env:
+      MIX_ENV: dev
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ needs.toolchain.outputs.elixir }}
+          otp-version: ${{ needs.toolchain.outputs.otp }}
+          version-type: strict
+          install-hex: false
+      - name: Verify the runtime and install the shared Hex pin outside Mix source
+        working-directory: ${{ runner.temp }}
+        env:
+          WANT_ELIXIR: ${{ needs.toolchain.outputs.elixir }}
+          WANT_OTP: ${{ needs.toolchain.outputs.otp }}
+        run: |
+          "$GITHUB_WORKSPACE/scripts/toolchain.sh" --installed "elixir=$WANT_ELIXIR" "erlang=$WANT_OTP"
+          test ! -e mix.exs
+          hex_version="$(curl --fail --silent --show-error --max-time 30 'https://raw.githubusercontent.com/baselabs/.github/fe2c1212960622307bcd496b89bc9a04f4016867/.github/actions/hex-publish/hex-version')"
+          [[ "$hex_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mix local.hex "$hex_version" --force
+      - uses: baselabs/.github/.github/actions/hex-publish@fe2c1212960622307bcd496b89bc9a04f4016867
+        with:
+          operation: qualify
+          package: ash_age
+          package-directory: .
 
   test:
     name: Test
@@ -246,9 +281,8 @@ jobs:
   # The one verdict a landing reads: every job above succeeded. A skipped,
   # canceled, or failed prerequisite refuses qualification.
   qualified:
-    name: qualified
     if: always()
-    needs: [toolchain, lint, compile, test, dialyzer, notebook, floor, compatibility]
+    needs: [toolchain, lint, compile, package, test, dialyzer, notebook, floor, compatibility]
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # run 44201139874
     steps:

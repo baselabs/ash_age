@@ -15,9 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Run contributor checks with `mix check`, including Spark formatting, Sobelow, and REUSE licensing.
-- Publish Hex releases with GitHub workload identity in a separate upload job; build and read-back hold no publishing credential.
-- Every publish job carries only the owner guard; the upload job skips the token exchange and upload when nothing needs uploading.
-- Refuse to publish a package whose packaged CHANGELOG is not stamped for its version: the version's section must have entries and no section above it may.
+- Qualify the Hex package and docs in CI, use the shared Hex action to publish and verify
+  those archives, and use package-scoped release tags for new versions.
 - Run every CI step under bash with `pipefail`; `scripts/toolchain.sh` is the shared toolchain reader byte for byte (bash, `set -euo pipefail`, mode 755) and is called by path.
 - **Requires Elixir 1.17 or later.** The declared `~> 1.15` was never tested, and current Ash
   releases require Elixir 1.17. CI proves the floor (Elixir 1.17.0 on Erlang/OTP 26,
@@ -997,7 +996,7 @@ resources.
 - Parameterized Cypher queries for safe value interpolation
 - Query filtering with Ash filter translation
 
-[Unreleased]: https://github.com/baselabs/ash_age/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_age/compare/v2.2.1...HEAD
 [2.0.0]: https://github.com/baselabs/ash_age/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/baselabs/ash_age/compare/v0.2.6...v1.0.0
 [0.2.6]: https://github.com/baselabs/ash_age/compare/v0.2.5...v0.2.6

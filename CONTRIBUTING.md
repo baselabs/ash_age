@@ -5,6 +5,8 @@ SPDX-License-Identifier: MIT
 
 # Contributing to AshAge
 
+This guide covers development setup, checks, and the Hex release process for AshAge contributors.
+
 ## Prerequisites
 
 - **Elixir** and **Erlang/OTP** as pinned in `.tool-versions` (the first version of each is the
@@ -63,22 +65,19 @@ version constraint blocks it, to at least that version.
 
 ## Publication
 
-The dispatch-only `publish.yml` runs from the default branch and publishes new versions
-of existing Hex.pm packages only. It refuses a package name the registry has never had;
-a first publication is the owner's decision.
+Set the release version in `mix.exs` and stamp its section in `CHANGELOG.md` with all entries
+for that version. Update `.github/hex-packages.json` when shipped files or Hex dependencies
+change. The shared Hex action builds and verifies the package and docs in the CI `package`
+job. The `qualified` check requires that job to pass, and CI retains the archives for seven days.
 
-The `build` job builds and inspects the package and docs without a publishing environment.
-It passes the archives, checksums and upload plan to `upload`, the only job in environment
-`publish`. That job runs no project code, verifies the checksums, and exchanges GitHub OIDC
-for a 15-minute Hex workload token scoped to this public package. It uploads with the pinned
-Hex client and revokes the token even after failure. No stored Hex key is used. Only this job
-has `id-token: write`; every job retains the publisher actor restrictions.
+After the release commit lands, infra dispatches `publish.yml` from `master` with that full SHA
+as `release_commit`. Use `qualification_run` to select the original CI run when reusing its
+archives. The `upload` job verifies and uploads the qualified bytes in the `publish` environment
+using Hex workload identity. The `read-back` job verifies the archives served by Hex and retains
+them as `release-assets`.
 
-A second dispatch on the same commit finishes a staged or partial publication: an existing
-package must match the inspected bytes, served docs are kept, and nothing is replaced.
-The `read-back` job runs after a successful upload or when nothing needs uploading. It checks
-the served package and docs, including the docs' `release.json` commit, and assembles the
-existing `release-assets` artifact without a publishing environment or token.
+After successful read-back, infra uses `bin/release-tag` to annotate
+`baselabs_ash_age-v<version>` on the verified commit and record the GitHub release.
 
 ## Reporting Issues
 

@@ -64,7 +64,7 @@ compatibility lane CI also runs.
 - **Landing.** A commit reaches `master` only after CI's run on its landing branch is green.
 - **CI.** One `ci.yml`. On the default toolchain: `mix check` for compilation with warnings as errors,
   Elixir and DSL format, strict Credo, Sobelow, the unused-lock check, `hex.audit`, `deps.audit` and
-  REUSE. Dedicated jobs build docs with warnings as errors, run the suite with AGE, run Dialyzer,
+  REUSE. Dedicated jobs qualify the Hex package and docs, run the suite with AGE, run Dialyzer,
   and run the notebook. On every compatibility lane: compile, the suite with AGE and Dialyzer.
   The floor toolchain in `ci/floor/.tool-versions` compiles the locked runtime dependencies with
   warnings as errors.
@@ -83,5 +83,7 @@ compatibility lane CI also runs.
 ## CI/CD and releases
 
 Releases, deployments, and publications are done by the organization's infrastructure session.
-The project lands on its default branch through the landing tool, by full commit SHA, and stops
-there. The organization's CI requirements for every product govern releases.
+The project lands on its default branch through the landing tool, by full commit SHA, and passes
+the qualified release commit and CI run to that session. [CONTRIBUTING.md](CONTRIBUTING.md#publication)
+describes the Hex publication steps; the organization's CI requirements for every product govern
+releases.

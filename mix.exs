@@ -111,7 +111,9 @@ defmodule AshAge.MixProject do
   defp docs do
     [
       main: "readme",
-      source_ref: "v#{@version}",
+      # EPUB embeds build time; HTML and Markdown are reproducible.
+      formatters: ["html", "markdown"],
+      source_ref: "baselabs_ash_age-v#{@version}",
       source_url: @source_url,
       # The changelog references internal and historical functions by name;
       # those are expected not to resolve as hexdocs links.
