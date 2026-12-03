@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-03
+
 ### Changed
 
 - Run contributor checks with `mix check`, including Spark formatting, Sobelow, and REUSE licensing.
@@ -996,7 +998,8 @@ resources.
 - Parameterized Cypher queries for safe value interpolation
 - Query filtering with Ash filter translation
 
-[Unreleased]: https://github.com/baselabs/ash_age/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/baselabs/ash_age/compare/baselabs_ash_age-v3.0.0...HEAD
+[3.0.0]: https://github.com/baselabs/ash_age/compare/v2.2.1...baselabs_ash_age-v3.0.0
 [2.0.0]: https://github.com/baselabs/ash_age/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/baselabs/ash_age/compare/v0.2.6...v1.0.0
 [0.2.6]: https://github.com/baselabs/ash_age/compare/v0.2.5...v0.2.6

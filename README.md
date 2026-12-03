@@ -54,7 +54,7 @@ Add to your `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ash_age, "~> 2.2"}
+    {:ash_age, "~> 3.0"}
   ]
 end
 ```
