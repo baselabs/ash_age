@@ -92,7 +92,7 @@ defmodule AshAge.MixProject do
       # Test-only: proves the documented race-free-upsert pattern with
       # ash_onetime (the owner's keyed-admission library) — see
       # documentation/idempotent-upserts.md. Not a runtime dependency.
-      {:ash_onetime, "~> 1.6", only: :test, runtime: false}
+      {:ash_onetime, "~> 2.0", only: :test, runtime: false}
     ]
   end
 
