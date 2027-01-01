@@ -84,7 +84,7 @@ defmodule AshAge.MixProject do
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:sobelow, "~> 0.19.0", only: [:dev, :test], runtime: false},
+      {:sobelow, "~> 0.20.0", only: [:dev, :test], runtime: false},
       # Pure-Elixir SAT solver so Ash.Policy filter-producing policies can be
       # verified + exercised in the test suite (the policy-authorized atomic
       # update path). Host apps that use policies bring their own solver.
